@@ -17,6 +17,7 @@ there rather than restating. Open work lives in [`TODO.md`](../TODO.md).
 
 ## Contents
 
+- [2026-11-28 — cobra's Samba and Plex repo converge from their roles (PER-72)](#2026-11-28--cobras-samba-and-plex-repo-converge-from-their-roles-per-72)
 - [2026-11-28 — finished downloads sort themselves again, through Transmission's own hook](#2026-11-28--finished-downloads-sort-themselves-again-through-transmissions-own-hook)
 - [2026-11-28 — Tier 2 runs Claude Code on the subscription, not OpenCode on an API key (item 55, PER-201)](#2026-11-28--tier-2-runs-claude-code-on-the-subscription-not-opencode-on-an-api-key-item-55-per-201)
 - [2026-11-28 — Transmission's login comes from vault, and the role refuses to run without it](#2026-11-28--transmissions-login-comes-from-vault-and-the-role-refuses-to-run-without-it)
@@ -91,6 +92,25 @@ there rather than restating. Open work lives in [`TODO.md`](../TODO.md).
 ---
 
 
+
+## 2026-11-28 — cobra's Samba and Plex repo converge from their roles (PER-72)
+
+**Two pieces of cobra had never been run by their roles.** Its `smb.conf` was stock Debian with a hand-added `[Plex_Storage]` block, and its Plex repo was migrated to v1.43 by hand, in the legacy keyring directory. A real `--tags samba` run would also have run `chmod -R 0777` on the media library, from `owner`/`group`/`mode`/`recurse` in `group_vars/media.yml`. The drive is exFAT, which can store none of them.
+
+**Decided: permissions come from the mount, so the role sets none on that share.** The four keys are gone. The share-directory task passes owner and mode only when a share declares them, and the recursive ownership task is deleted.
+
+**The template's `[global]` was not safe to apply either.** `testparm` on cobra flagged two deprecated options (`syslog`, `encrypt passwords`). It also warned that the fixed `SO_RCVBUF`/`SO_SNDBUF` in `socket options` disable Linux's TCP buffer auto-tuning. `[global]` now matches Debian's stock settings, and `testparm` is clean. The stock `[homes]`, `[printers]` and `[print$]` shares are gone: cobra has no Samba users and no CUPS, so nothing could use them. Guests saw `[homes]` as a `nobody` share.
+
+**Plex:** the role now also removes the two hand-placed keyrings in `/usr/share/keyrings/`, alongside the world-writable `PlexSign.key` from 2024. The source is now `plex.sources`, signed by `/etc/apt/keyrings/plexmediaserver.v2.gpg`. `--check` used to fail on *Set Plex keyring permissions*, because check mode never creates the keyring; that task now skips under check mode when the key would be downloaded. `deb822_repository` also needs `python3-debian` under `--check`; it was installed once for real, as the role declares (same as `speedtest_cli.yml`).
+
+**Found, left as is: the guest share has never been writable.** Samba runs guests as `nobody`. The mount's `dmask=002` gives `rwxrwxr-x choco:media`, so `nobody` cannot write whatever the share says (`sudo -u nobody touch` is refused). Guest browsing is the intended use (decided: home network, convenience).
+
+Verified on cobra:
+- `--check --diff` named `/mnt/almacenNTFS` only in the config text; the share-directory task was `ok`.
+- `apt-get update` is clean and reads the Plex repo through the new keyring. `plexmediaserver` is still 1.43.5.11079, with the same PID: no upgrade, no restart.
+- From the laptop, `smbutil view` lists only `Plex_Storage`, which mounts as guest and lists the library.
+- A second run gave `changed=0`.
+- One known non-convergence: after a reboot clears `/tmp`, the Plex key download reports `changed` once.
 
 ## 2026-11-28 — finished downloads sort themselves again, through Transmission's own hook
 

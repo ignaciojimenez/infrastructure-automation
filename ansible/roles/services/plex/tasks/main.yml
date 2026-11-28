@@ -35,6 +35,9 @@
   loop:
     - /usr/share/keyrings/PlexSign.key
     - /etc/apt/keyrings/plexmediaserver.gpg
+    # cobra's hand migration to v1.43 put both keyrings in the legacy directory.
+    - /usr/share/keyrings/plexmediaserver.gpg
+    - /usr/share/keyrings/plexmediaserver.v2.gpg
   tags: [plex, repository]
 
 - name: Ensure /etc/apt/keyrings directory exists
@@ -73,6 +76,8 @@
   when: plex_key_download.changed
   tags: [plex, repository]
 
+# Under --check the dearmor above does not run, so on a host without the
+# keyring yet there is nothing to set: skip rather than fail the whole check.
 - name: Set Plex keyring permissions
   become: true
   ansible.builtin.file:
@@ -80,6 +85,7 @@
     mode: '0644'
     owner: root
     group: root
+  when: not (ansible_check_mode and plex_key_download.changed)
   tags: [plex, repository]
 
 # deb822_repository needs python3-debian even under --check; see

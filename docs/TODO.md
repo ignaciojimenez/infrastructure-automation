@@ -55,11 +55,11 @@ renders it:
 
 > **№1** 37 *(waiting on a real lockout)* →
 > **№2** 42 *(entrance door alert disabled 19 Sep, needs physical inspection)* →
-> **№3** 2 → **№4** 4 (plex) → **№5** 39 →
-> **№6** 5 → **№7** 12 → **№8** 10 → **№9** 11 →
-> **№10** 7 → **№11** 46 *(PER-106)* →
-> **№12–14** 8/13/14 · **№15** 32 *(git-history rewrite —
-> decision only, default is no)* · **№16** 26 *(one UI toggle, global — his call)*
+> **№3** 39 →
+> **№4** 5 → **№5** 12 → **№6** 10 → **№7** 11 →
+> **№8** 7 → **№9** 46 *(PER-106)* →
+> **№10–12** 8/13/14 · **№13** 32 *(git-history rewrite —
+> decision only, default is no)* · **№14** 26 *(one UI toggle, global — his call)*
 > *(decision-gated — 32 needs his call on a public
 > force-push, the rest need him at the cabinet; not ranked)*
 
@@ -194,68 +194,6 @@ request" still follows a successful activation within 15 s (it must not); the
 recovery message in #home-logging (does it give the true outage length?); and
 whether HA's plug power-cycled. Then move item 37 to docs/archive/DONE.md,
 keeping 39 open (40 closed 2026-09-16 — see archive/DONE.md).
-```
-
-**2. cobra's Samba is hand-built and the role cannot converge as written**
-`--tags samba` has **never run on cobra**. Its live `smb.conf` is stock Debian
-with a hand-added `[Plex_Storage]` block, and `group_vars/media.yml` declares
-`owner`/`group`/`mode`/`recurse` for `/mnt/almacenNTFS` — an **exFAT** mount that
-can store none of them. Running it today rewrites the config and does
-`chmod -R 0777` on the media library.
-
-✅ **DECIDED 2026-08-18 (Ignacio): nothing is managed by hand.** So the fix is to
-make the role able to converge, not to leave cobra out of it:
-
-1. **Bring the `[Plex_Storage]` block into the role's template**, parameterised
-   from inventory. It is the only reason the live file differs.
-2. **Drop `owner`/`group`/`mode`/`recurse` from `group_vars/media.yml`** — not as
-   a concession, but because exFAT physically cannot store them. Permissions come
-   from the mount options (`uid=`/`gid=`/`umask=`), which is where they belong.
-3. That also removes the `chmod -R 0777` hazard, since it came from `recurse`.
-
-🛑 **Do not run `--tags samba` on cobra until 1 and 2 are done.** 📌 The tell that
-a role has never converged: its `force: false` backup task reports `changed`.
-
-*State:* decided, not built. *Effort:* small–medium. *Needs:* a laptop (Ansible).
-
-```
-Make cobra's Samba converge from the repo — nothing hand-managed. Read
-docs/TODO.md item 2. Bring the hand-added [Plex_Storage] block into the
-samba role's template (parameterised from inventory), and remove
-owner/group/mode/recurse from group_vars/media.yml because /mnt/almacenNTFS
-is exFAT and cannot store them — permissions come from mount options.
-Verify with --check --diff BEFORE applying: the diff must not touch
-/mnt/almacenNTFS and must not chmod anything. Then apply and confirm
-changed=0 on a second run, and that Plex still reads the share.
-```
-
-**4. cobra's Plex repo was migrated by hand, so `--tags plex` fails on it**
-Found 2026-08-18 while deploying the maintenance-window fix. A `--check` run of
-`services.yml --limit cobra --tags plex` **fails** at *Set Plex keyring
-permissions*: `/etc/apt/keyrings/plexmediaserver.v2.gpg` does not exist. cobra's
-live `plex.list` reads `signed-by=/usr/share/keyrings/plexmediaserver.v2.gpg` —
-the v1.43 repo migration was done by hand, in the *legacy* keyring directory,
-and the role's version of it has never run there.
-
-⚠️ It also still has `/usr/share/keyrings/PlexSign.key`, which the role deletes.
-So a real `--tags plex` run would remove the legacy key, rewrite the repo, and
-re-run the apt setup on the host that serves the media library.
-
-**Same class as item 2** — hand-built state the role cannot converge onto — and
-the same decision applies: nothing is managed by hand. The deploy that surfaced
-this was scoped around it with `--skip-tags repository,packages,service`, which
-is a workaround, not the fix.
-
-*State:* diagnosed, not fixed. *Effort:* small. *Needs:* a laptop (Ansible).
-
-```
-Make cobra's Plex repo converge from the role. Read docs/TODO.md item 4.
-Its plex.list points at /usr/share/keyrings/plexmediaserver.v2.gpg (hand-made)
-while the role manages /etc/apt/keyrings/plexmediaserver.v2.gpg, so
---tags plex fails on "Set Plex keyring permissions". Verify with --check
---diff first, then apply, then confirm: changed=0 on a second run, `apt-get
-update` clean with no NO_PUBKEY, plexmediaserver still active, and the
-installed version unchanged (state: present must not upgrade it).
 ```
 
 **39. The HA plug watchdog cannot fire through a flapping ping**

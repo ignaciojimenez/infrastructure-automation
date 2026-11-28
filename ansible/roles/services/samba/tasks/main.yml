@@ -32,28 +32,19 @@
   tags: [samba, config]
   notify: restart samba
 
+# Ownership and mode only when a share declares them, and never recursively. A
+# share on cobra's exFAT drive cannot store either (the mount options set them),
+# and the old recursive default would have chmodded the whole media library.
 - name: Create Samba share directories
   become: true
   ansible.builtin.file:
     path: "{{ item.path }}"
     state: directory
-    owner: "{{ item.owner | default('nobody') }}"
-    group: "{{ item.group | default('nogroup') }}"
-    mode: "{{ item.mode | default('0755') }}"
+    owner: "{{ item.owner | default(omit) }}"
+    group: "{{ item.group | default(omit) }}"
+    mode: "{{ item.mode | default(omit) }}"
   loop: "{{ samba_shares | default([]) }}"
   tags: [samba, directories]
-
-- name: Set ownership for existing share directories
-  become: true
-  ansible.builtin.file:
-    path: "{{ item.path }}"
-    owner: "{{ item.owner | default('nobody') }}"
-    group: "{{ item.group | default('nogroup') }}"
-    mode: "{{ item.mode | default('0755') }}"
-    recurse: "{{ item.recurse | default(false) }}"
-  loop: "{{ samba_shares | default([]) }}"
-  when: item.path is defined
-  tags: [samba, permissions]
 
 - name: Create nmbd systemd drop-in directory
   become: true
