@@ -107,7 +107,7 @@ The boot log also said the mount point was not empty before the drive mounted: T
 
 **Also: a check on the outcome, not the mechanism.** `check_downloads_sorted.sh` (hourly, via the wrapper) pages when anything sits in `ready` over 6 h, or the folder is missing. Against the real backlog it reported 64 unsorted.
 
-**The showRSS feed is off** (`enable_cobra_rss: false`; the cron entry is removed, the code stays). Streaming replaced it. `rss.log` showed it was the feed that added the 56 Homeland episodes on 2026-01-13 06:00. Ramy (2019) S01 (2026-04-01) is not in it: it was added by hand.
+**The showRSS feed is off, and the cobra repo is retired with it.** Streaming replaced the feed, and the sorter replaced the rest of the repo (`rename.py`, tvnamer, `deletetorrent.sh`), so nothing on cobra used it. The role now removes `~/.cobra`, including its copies of the Transmission login and a Slack token, and `python3-feedparser`. The code stays in the archived `cobra` repo on GitHub. `rss.log` showed it was the feed that added the 56 Homeland episodes on 2026-01-13 06:00. Ramy (2019) S01 (2026-04-01) is not in it: it was added by hand.
 
 Verified:
 - Unit test `transmission_done`: 12 cases on real file names, including a 401, a wrong password, a name escaping `download-dir`, and no overwrite; also run on cobra's Python 3.11.

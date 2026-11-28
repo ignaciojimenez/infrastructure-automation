@@ -43,11 +43,6 @@ samba_shares:
     mode: "0777"
     recurse: true
 
-# Cobra Scripts Configuration
-cobra_folder: "{{ home_dir }}/.cobra"
-enable_cobra_scripts: true
-enable_cobra_rss: false  # series feed retired 2026-11-28; streaming replaced it
-
 # Finished downloads: Transmission's done-script sorts them (transmission role)
 enable_transmission_sorting: true
 transmission_movies_dir: "{{ external_drive_mount }}/Video/Peliculas_pending"
