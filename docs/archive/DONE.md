@@ -109,6 +109,11 @@ Verified: the dashboard shows the TV as *Local — 27 Mbps*, secure, with video,
 - **Scanner at lower priority:** on.
 - **DLNA:** off. No client used it, and it served the library without a login.
 - **Maintenance window:** 01:00–04:00, so it ends before the weekly 04:00 backup stops Plex.
+- **Intro and credit detection:** in the maintenance window only, not when files arrive. Added after the evening's load alerts (6–9 on 4 CPUs at 20:02, 21:32 and 22:32). The 19:18 backlog sort had put 73 files into the libraries at once, and Plex's analysis logging ran at about six times its usual rate, alongside the relay transcode.
+
+**Also on 2026-11-28, not code:**
+- **Music library:** a *Música* library for the 109 GB music folder on the library drive. Plex libraries live in its database, so the weekly encrypted backup covers it.
+- **Home Assistant:** a second single-host IoT rule lets Home Assistant reach Plex. dockassist's connection to `cobra:32400` timed out before the rule and returned 200 after it.
 
 Verified:
 - Unit test `plex_preferences` runs the task file against a fake Plex API:
