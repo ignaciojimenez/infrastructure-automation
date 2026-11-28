@@ -151,7 +151,7 @@ expect() { # <pass|fail> <label> <vars yaml>
     if guard "$3"; then
         got=pass
     elif grep -q '^fatal: \[localhost\]' "$WORK/out" \
-        && grep -B3 '^fatal: \[localhost\]' "$WORK/out" | grep -q 'Require vault-backed RPC credentials'; then
+        && grep -B3 '^fatal: \[localhost\]' "$WORK/out" | grep -Eq 'Require (vault-backed RPC credentials|the RPC password to match its hash)'; then
         got=fail
     else
         got="an error outside the credential task"
@@ -182,6 +182,23 @@ expect fail "an empty username" \
 transmission_rpc_password_hash: '$VECTOR'"
 expect pass "Transmission's own test vector" \
     "transmission_rpc_username: admin
+transmission_rpc_password_hash: '$VECTOR'"
+
+# With sorting on, the plaintext must be the password the hash came from: the
+# vector's password is "test".
+expect pass "sorting on, plaintext matches the hash" \
+    "enable_transmission_sorting: true
+transmission_rpc_username: admin
+transmission_rpc_password: test
+transmission_rpc_password_hash: '$VECTOR'"
+expect fail "sorting on, plaintext does not match the hash" \
+    "enable_transmission_sorting: true
+transmission_rpc_username: admin
+transmission_rpc_password: Test
+transmission_rpc_password_hash: '$VECTOR'"
+expect fail "sorting on, no plaintext" \
+    "enable_transmission_sorting: true
+transmission_rpc_username: admin
 transmission_rpc_password_hash: '$VECTOR'"
 
 printf '\n'

@@ -16,5 +16,7 @@ transmission_blocklist_enabled: true
 transmission_blocklist_url: "https://github.com/Naunter/BT_BlockLists/raw/master/bt_blocklists.gz"
 transmission_umask: 2
 
-# Incron (file-system trigger on completed downloads)
-enable_incron: false
+# Sort finished downloads into the library (script-torrent-done). Needs
+# transmission_movies_dir, transmission_series_dir and the plaintext
+# transmission_rpc_password, which the sorter uses to drop the finished torrent.
+enable_transmission_sorting: false

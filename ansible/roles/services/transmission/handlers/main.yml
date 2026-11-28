@@ -7,3 +7,9 @@
     name: transmission-daemon
     state: reloaded
   listen: reload transmission
+
+- name: Reload systemd
+  become: true
+  ansible.builtin.systemd:
+    daemon_reload: true
+  listen: reload systemd

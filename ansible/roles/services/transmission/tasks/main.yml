@@ -66,50 +66,97 @@
   tags: [transmission, directories]
 
 
-# Install INCRON for file monitoring (cobra-specific)
-- name: Install INCRON for file monitoring
+# ============================================================
+# Sorting finished downloads (script-torrent-done)
+# ============================================================
+# Transmission runs transmission-done once per finished torrent, after moving it
+# from incomplete-dir to download-dir. It replaced an incron watch that had been
+# dead since 2025-09: it never re-armed after a boot that raced the drive mount,
+# and it listened for IN_CREATE while a finished download arrives by rename
+# (IN_MOVED_TO). See docs/archive/DONE.md.
+
+- name: Remove the incron trigger that script-torrent-done replaced
   become: true
   ansible.builtin.apt:
     name: incron
-    state: present
-    update_cache: true
-  when: enable_incron | default(false)
-  tags: [transmission, incron]
+    state: absent
+    purge: true
+  tags: [transmission, sorting]
 
-- name: Add user to incron.allow
+# The drive is mounted `nofail`, so boot does not wait for it. Without this the
+# daemon could start first and write downloads onto the SD card beneath the
+# mount point, which the 2026-10-30 boot log shows had happened ("Directory
+# /mnt/almacenNTFS to mount over is not empty").
+- name: Create the transmission-daemon drop-in directory
   become: true
-  ansible.builtin.lineinfile:
-    path: /etc/incron.allow
-    line: "{{ ansible_user }}"
-    create: true
-    mode: "0600"
-    insertbefore: EOF
-  when: enable_incron | default(false)
-  tags: [transmission, incron]
+  ansible.builtin.file:
+    path: /etc/systemd/system/transmission-daemon.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: external_drive_mount is defined
+  tags: [transmission, sorting]
 
-- name: Create incron job for transmission monitoring
+- name: Start Transmission only once the download drive is mounted
   become: true
-  ansible.builtin.lineinfile:
-    path: "/var/spool/incron/{{ ansible_user }}"
-    line: "{{ incron_monitor_folder | default(transmission_download_dir ~ '/ready') }} IN_CREATE /bin/bash {{ incron_action_script }}"
-    state: present
-    owner: "{{ ansible_user }}"
-    group: incron
-    mode: "0600"
-    create: true
-  when:
-    - enable_incron | default(false)
-    - incron_action_script is defined
-  tags: [transmission, incron]
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/transmission-daemon.service.d/mount.conf
+    content: |
+      # Managed by Ansible (transmission role).
+      [Unit]
+      RequiresMountsFor={{ external_drive_mount }}
+    owner: root
+    group: root
+    mode: '0644'
+  when: external_drive_mount is defined
+  notify: reload systemd
+  tags: [transmission, sorting]
 
-- name: Start and enable incron service
+- name: Install the finished-torrent sorter
   become: true
-  ansible.builtin.service:
-    name: incron
-    state: started
-    enabled: true
-  when: enable_incron | default(false)
-  tags: [transmission, incron]
+  ansible.builtin.copy:
+    src: "{{ inventory_dir }}/../../scripts/services/media/transmission_done.py"
+    dest: /usr/local/bin/transmission-done
+    owner: root
+    group: root
+    mode: '0755'
+  when: enable_transmission_sorting | default(false)
+  tags: [transmission, sorting]
+
+# Holds the RPC password: readable by the daemon's user only.
+- name: Configure the finished-torrent sorter
+  become: true
+  ansible.builtin.copy:
+    dest: /etc/transmission-daemon/done.json
+    content: "{{ transmission_done_config | to_nice_json }}\n"
+    owner: root
+    group: debian-transmission
+    mode: '0640'
+  vars:
+    transmission_done_config:
+      download_dir: "{{ transmission_download_dir }}"
+      movies_dir: "{{ transmission_movies_dir }}"
+      series_dir: "{{ transmission_series_dir }}"
+      rpc_url: "http://127.0.0.1:9091/transmission/rpc"
+      rpc_username: "{{ transmission_rpc_username }}"
+      rpc_password: "{{ transmission_rpc_password }}"
+  no_log: true
+  when: enable_transmission_sorting | default(false)
+  tags: [transmission, sorting]
+
+- name: Ensure library directories exist
+  become: true
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    group: media
+    mode: '0775'
+  loop:
+    - "{{ transmission_movies_dir }}"
+    - "{{ transmission_series_dir }}"
+  when: enable_transmission_sorting | default(false)
+  tags: [transmission, sorting]
 
 - name: Start and enable transmission daemon
   become: true
@@ -204,3 +251,34 @@
     - logging_token is defined and logging_token != ''
     - alert_token is defined and alert_token != ''
   tags: [transmission, monitoring, cron]
+
+- name: Deploy downloads-sorted check
+  ansible.builtin.copy:
+    src: "{{ inventory_dir }}/../../scripts/services/media/check_downloads_sorted.sh"
+    dest: "{{ scripts_dir }}/check_downloads_sorted.sh"
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0755'
+  when: enable_transmission_sorting | default(false)
+  tags: [transmission, monitoring, sorting]
+
+# Checks the outcome: anything left in download_dir for 6 h was not sorted,
+# whatever the reason. The old trigger was dead for 14 months behind green checks.
+- name: Configure downloads-sorted check cron job
+  ansible.builtin.cron:
+    name: "Downloads sorted check"
+    minute: "23"
+    job: >
+      {{ scripts_dir }}/enhanced_monitoring_wrapper
+      --heartbeat-interval=daily
+      --notify-fixed=true
+      {{ logging_token }}
+      {{ alert_token }}
+      {{ scripts_dir }}/check_downloads_sorted.sh {{ transmission_download_dir }} 360
+      >> {{ logs_dir }}/downloads_sorted_check.log 2>&1
+    user: "{{ ansible_user }}"
+  when:
+    - enable_transmission_sorting | default(false)
+    - logging_token is defined and logging_token != ''
+    - alert_token is defined and alert_token != ''
+  tags: [transmission, monitoring, cron, sorting]
