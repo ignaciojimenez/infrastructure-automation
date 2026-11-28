@@ -17,6 +17,7 @@ there rather than restating. Open work lives in [`TODO.md`](../TODO.md).
 
 ## Contents
 
+- [2026-11-28 — finished downloads sort themselves again, through Transmission's own hook](#2026-11-28--finished-downloads-sort-themselves-again-through-transmissions-own-hook)
 - [2026-11-28 — Tier 2 runs Claude Code on the subscription, not OpenCode on an API key (item 55, PER-201)](#2026-11-28--tier-2-runs-claude-code-on-the-subscription-not-opencode-on-an-api-key-item-55-per-201)
 - [2026-11-28 — Transmission's login comes from vault, and the role refuses to run without it](#2026-11-28--transmissions-login-comes-from-vault-and-the-role-refuses-to-run-without-it)
 - [2026-11-28 — an HA entity alert keys by the device that failed, so a second device is investigated (PER-184)](#2026-11-28--an-ha-entity-alert-keys-by-the-device-that-failed-so-a-second-device-is-investigated-per-184)
@@ -91,6 +92,30 @@ there rather than restating. Open work lives in [`TODO.md`](../TODO.md).
 
 
 
+## 2026-11-28 — finished downloads sort themselves again, through Transmission's own hook
+
+**Nothing had been sorted since 2025-09-12, and every check was green.** The last file moved was Foundation S03E10; by 11-28, 64 entries (73 files) sat in `Descargas/ready`. Three faults in the cobra repo's incron → `rename.py` → tvnamer pipeline, each enough on its own:
+- **Boot race.** incron started a second before the `nofail` USB drive mounted, logged `access denied … events will be discarded silently`, and never re-armed the watch.
+- **Wrong event.** The watch was `IN_CREATE`, but Transmission 3.00 moves a finished torrent into `download-dir` with a rename (`tr_moveFile`), which is `IN_MOVED_TO`. A single-file torrent never fired it even with the watch alive.
+- **tvnamer crashed** on every lookup (`create_key() got an unexpected keyword argument 'timeout'`).
+
+The boot log also said the mount point was not empty before the drive mounted: Transmission had at some point written to the SD card underneath it.
+
+**Decided: Transmission's `script-torrent-done` replaces incron.** The daemon runs `/usr/local/bin/transmission-done` (`scripts/services/media/transmission_done.py`, stdlib only) once per torrent, after the move into `download-dir`. It removes the torrent over RPC (data kept) before anything moves, so the daemon never seeds from a vanished path; if that fails, nothing moves. Episodes go to `Series_pending/<Show>/Season N`, films to `Peliculas_pending`; Plex reads the names itself, so tvnamer goes. Other files (`.nfo`, `.txt`, samples) are deleted with the torrent's folder. A systemd drop-in (`RequiresMountsFor=`) keeps the daemon off the SD card.
+
+**Trade-off: vault now holds the RPC password in plaintext**, next to its hash (`vault_transmission_rpc_password`). The sorter needs it to log in; on cobra it sits only in `/etc/transmission-daemon/done.json`, `root:debian-transmission 0640`. With sorting on, the role asserts the password matches the hash, so the two cannot drift.
+
+**Also: a check on the outcome, not the mechanism.** `check_downloads_sorted.sh` (hourly, via the wrapper) pages when anything sits in `ready` over 6 h, or the folder is missing. Against the real backlog it reported 64 unsorted.
+
+**The showRSS feed is off** (`enable_cobra_rss: false`; the cron entry is removed, the code stays). Streaming replaced it. `rss.log` showed it was the feed that added the 56 Homeland episodes on 2026-01-13 06:00. Ramy (2019) S01 (2026-04-01) is not in it: it was added by hand.
+
+Verified:
+- Unit test `transmission_done`: 12 cases on real file names, including a 401, a wrong password, a name escaping `download-dir`, and no overwrite; also run on cobra's Python 3.11.
+- On cobra, `--check` refused until vault had the password; the live session reported `script-torrent-done-enabled: true` after the reload, same PID.
+- Backlog: dry run, then real. 73 files moved, 42 torrents removed, 0 failures, `ready` empty, the check green. A second deploy run gave `changed=0`.
+
+Not verified at time of writing: the hook on a torrent finishing live. The next download is that test; the check pages if it fails.
+
 ## 2026-11-28 — Tier 2 runs Claude Code on the subscription, not OpenCode on an API key (item 55, PER-201)
 
 **One agent runtime instead of two.** Tier 2 on agent-lxc ran OpenCode on a spend-capped API key; the workbench's builder already ran `claude -p` on Ignacio's subscription. Tier 2 now runs Claude Code too, on a `claude setup-token` credential of its own (`vault_agent_claude_token`), through the PER-122 path unchanged: `investigate.sh` as choco → `sudo -n run_model.sh` (`setpriv --no-new-privs`) → `investigator`, the token kept by sudoers `env_keep`, the prompt on stdin. Cost was not the reason ($2–15/month). Standing rule in [ARCHITECTURE_DECISIONS](../ARCHITECTURE_DECISIONS.md) (the PER-201 bullet, Phase B).
@@ -116,6 +141,7 @@ Found by the acceptance, fixed before it passed:
 Rejected: sharing the workbench role's install tasks (it would touch a second host's deploy); reusing `workbench_anthropic_token` (one revocation would cut both boxes).
 
 **Open, flagged to Ignacio:** Claude Code lives in `investigator`'s home and updates itself, so a run could rewrite a later run's binary (no privilege gain); the `stable` channel has no recorded 20-day cooldown decision. An Opus investigation's cost and duration are not measured yet.
+
 
 ## 2026-11-28 — Transmission's login comes from vault, and the role refuses to run without it
 
