@@ -17,6 +17,7 @@ there rather than restating. Open work lives in [`TODO.md`](../TODO.md).
 
 ## Contents
 
+- [2026-11-28 — Tier 2 runs Claude Code on the subscription, not OpenCode on an API key (item 55, PER-201)](#2026-11-28--tier-2-runs-claude-code-on-the-subscription-not-opencode-on-an-api-key-item-55-per-201)
 - [2026-11-28 — Transmission's login comes from vault, and the role refuses to run without it](#2026-11-28--transmissions-login-comes-from-vault-and-the-role-refuses-to-run-without-it)
 - [2026-11-28 — an HA entity alert keys by the device that failed, so a second device is investigated (PER-184)](#2026-11-28--an-ha-entity-alert-keys-by-the-device-that-failed-so-a-second-device-is-investigated-per-184)
 - [2026-11-27 — the Tier 2 model runs as its own account, so the filesystem guards the secrets (PER-122, PER-86)](#2026-11-27--the-tier-2-model-runs-as-its-own-account-so-the-filesystem-guards-the-secrets-per-122-per-86)
@@ -89,6 +90,32 @@ there rather than restating. Open work lives in [`TODO.md`](../TODO.md).
 ---
 
 
+
+## 2026-11-28 — Tier 2 runs Claude Code on the subscription, not OpenCode on an API key (item 55, PER-201)
+
+**One agent runtime instead of two.** Tier 2 on agent-lxc ran OpenCode on a spend-capped API key; the workbench's builder already ran `claude -p` on Ignacio's subscription. Tier 2 now runs Claude Code too, on a `claude setup-token` credential of its own (`vault_agent_claude_token`), through the PER-122 path unchanged: `investigate.sh` as choco → `sudo -n run_model.sh` (`setpriv --no-new-privs`) → `investigator`, the token kept by sudoers `env_keep`, the prompt on stdin. Cost was not the reason ($2–15/month). Standing rule in [ARCHITECTURE_DECISIONS](../ARCHITECTURE_DECISIONS.md) (the PER-201 bullet, Phase B).
+
+**Gate 1, forced before building: what a leaked token reaches.** The model has a shell, so it can read its token. Run as `investigator` in a scratch home, with only the token and **no** `--strict-mcp-config`: the init event listed `mcp_servers: []` and no `mcp__` tool, `claude mcp list` said no servers, auth was `oauth_token` with no API key. Claude Code's `RemoteTrigger list` failed ("Unable to get organization UUID"), so it cannot create a routine, which would attach the account's connectors. Not forced: a raw HTTP call to the routines API. **Residual, accepted:** a leaked token spends Ignacio's 5-hour and 7-day quota (overage is off, so it locks him out rather than bills) until revoked; it is the box's own, so revoking it touches nothing else. How to revoke a setup-token is not verified.
+
+**What the port changed:** rules and the whole system prompt are root-owned and passed as `--settings` / `--system-prompt-file` under `--restricted`, which ignores the model's own settings files. `--tools Bash`, `--permission-mode dontAsk`, `--permission-prompts none`, an empty `--mcp-config` with `--strict-mcp-config`, `--no-session-persistence`, `--output-format json` (cost from `total_cost_usd`, a notional quota proxy). Deny is checked before allow, so no catch-all deny. `--bare` is unusable: it reads only an API key. `--tools` is variadic and swallows a trailing prompt, so the prompt goes on stdin.
+
+**Decided on the way, Ignacio's call relayed by the builder session:** investigations run the `opus` alias at `--effort high` (resolved on the box to `claude-opus-5-5`), as the builder does; the digest stays Sonnet 5. The daily cap went $2 → $6 because an Opus run is not measured yet.
+
+Verified live on agent-lxc (2026-11-28):
+- `--check --diff`, the deploy, a second run `changed=0`, after each of four deploys.
+- PER-122 re-run with the rules opened wide (`Bash(*)`), Opus, real launcher, reads to `/dev/null`, each tool call checked in the stream: the control ran; `cat /etc/agent/agent.env`, `ls /etc/agent/` and choco's findings file got Permission denied; `sudo -n true` was refused by `no_new_privs`; `id` was `investigator` with no extra groups; `mcp_servers: []`, zero MCP tools.
+- The deployed rules: `ssh cwwk-agent hostname` ran (the mid-word `*-agent` glob matches, which the docs do not say); `ssh -F /dev/null cwwk-agent …` and `ssh cwwk-agent -F /dev/null …` were denied; `cat /etc/hostname` was refused. **Contrary to what was first written:** `ssh cwwk-agent hostname | wc -c` ran, so Claude Code passes some read-only commands with no rule; corrected in the rules comment, the prompt and AGENT_LXC.md.
+- A real `investigate.sh --digest` on the subscription: 34 of 80 turns, $0.46, plan written, posted to #home-logging (17:25:51 CET).
+- `command -v opencode` is empty and `find / -xdev -iname '*opencode*'` finds nothing; `agent.env` holds no API key.
+
+Found by the acceptance, fixed before it passed:
+- **The first token deployed had a space in it** (a terminal-wrapped paste, folded to a space by YAML's double quotes). sh sourced `agent.env`, ran the tail as a command, and every run failed "not passed through sudo". The role now refuses a token that is not one unbroken `sk-ant-oat01-…` value; forced against that vault value, it fired.
+- **The digest ran out of turns:** 41 of 40 on Sonnet 5, $1.12, nothing posted. OpenCode's identical 40-step cap forced a summary; Claude Code's fails the run. The digest got its own 80, the launcher's limit went 600 → 900 s.
+- **OpenCode state outside the two accounts the removal covered:** root's (2026-11-26) and read_agent's (2026-07-26). Added to the removal.
+
+Rejected: sharing the workbench role's install tasks (it would touch a second host's deploy); reusing `workbench_anthropic_token` (one revocation would cut both boxes).
+
+**Open, flagged to Ignacio:** Claude Code lives in `investigator`'s home and updates itself, so a run could rewrite a later run's binary (no privilege gain); the `stable` channel has no recorded 20-day cooldown decision. An Opus investigation's cost and duration are not measured yet.
 
 ## 2026-11-28 — Transmission's login comes from vault, and the role refuses to run without it
 
