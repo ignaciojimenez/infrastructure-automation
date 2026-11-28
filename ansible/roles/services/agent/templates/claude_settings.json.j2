@@ -32,6 +32,14 @@
   The cat/ls allows on {{ agent_state_dir }} match paths the model account
   cannot open (PER-122); kept as they were, so loosening still takes a change.
 
+  Read, Grep and Glob (2026-11-28) are for the repo clone, agent_repo_dir.
+  The boundary is --restricted, which confines the file tools to the working
+  directories; run_model.sh makes the clone the only one. The rules restate
+  it: allow the clone, deny what those tools must never reach even if that
+  confinement regressed: the model home (its fleet key), /proc (the token in
+  claude's own environment), /sys, and /etc/agent. A path rule starting "//"
+  is absolute; deny wins over allow.
+
   The docs say it plainly: argument patterns are "fragile" and not a security
   boundary. They are the second layer. The first is the filesystem (the model
   account owns no credential) and the key (pinned to 10.30.40.203, mapped to
@@ -43,9 +51,14 @@
       "Bash(ssh *-agent *)",
       "Bash(cat {{ agent_state_dir }}/*)",
       "Bash(ls {{ agent_state_dir }}*)",
-      "Bash(date*)"
+      "Bash(date*)",
+      "Read(/{{ agent_repo_dir }}/**)"
     ],
     "deny": [
+      "Read(/{{ agent_model_home }}/**)",
+      "Read(//proc/**)",
+      "Read(//sys/**)",
+      "Read(//etc/agent/**)",
       "Bash(ssh -*)"{% for h in agent_fleet_hosts %},
       "Bash(ssh {{ h.name }}-agent -*)"{% endfor %}
 

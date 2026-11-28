@@ -14,7 +14,11 @@
 #   * the digest runs on its own model, at agent_effort;
 #   * a run that ends badly still records what it used (max turns, a refused
 #     request), and the alert says why it failed;
-#   * a result that is not JSON, and a timeout, are failures, not empty plans.
+#   * a result that is not JSON, and a timeout, are failures, not empty plans;
+#   * the repo clone is moved to origin/main before each run, the prompt names
+#     the commit, the plan is stamped with it, and a failed refresh or a
+#     missing clone is said so and does not stop the run (real git, against a
+#     local bare origin).
 
 set -u
 
@@ -52,6 +56,7 @@ python3 "$REPO_ROOT/tests/lib/render_j2.py" "$TEMPLATE" "$WORK/investigate.sh" \
     agent_effort=test-effort \
     agent_claude_settings_file=/test/claude_settings.json \
     agent_claude_prompt_file=/test/investigator_prompt.md \
+    agent_repo_dir="$WORK/repo" \
     agent_model_run="$WORK/bin/claude" || exit 1
 
 # ── Stubs ──────────────────────────────────────────────────────────────────
@@ -80,6 +85,15 @@ cat "$RESULT_FILE"
 exit "${FAKE_RC:-0}"
 STUB
 chmod +x "$WORK"/bin/*
+
+# The repo: a bare origin with one commit on main, and the clone Tier 2 reads.
+gitq() { git -c user.name=test -c user.email=test@example.invalid -c init.defaultBranch=main "$@"; }
+gitq init -q --bare "$WORK/origin.git"
+gitq clone -q "$WORK/origin.git" "$WORK/seed" 2>/dev/null
+echo one > "$WORK/seed/f" && gitq -C "$WORK/seed" add f && gitq -C "$WORK/seed" commit -qm one &&
+    gitq -C "$WORK/seed" push -q origin HEAD:main 2>/dev/null
+gitq clone -q "$WORK/origin.git" "$WORK/repo" 2>/dev/null
+origin_head() { git -C "$WORK/origin.git" rev-parse --short=12 main; }
 
 printf 'CLAUDE_CODE_OAUTH_TOKEN=test\nAGENT_SLACK_ALERT=ALERTHOOK\nAGENT_SLACK_LOGGING=LOGHOOK\n' > "$WORK/agent.env"
 
@@ -123,7 +137,7 @@ for flag in -p --restricted --strict-mcp-config --no-session-persistence; do
     fi
 done
 args=$(tr '\n' ' ' < "$WORK/claude.args")
-for pair in "--output-format json" "--tools Bash" '--mcp-config {"mcpServers":{}}' \
+for pair in "--output-format json" "--tools Bash,Read,Grep,Glob" '--mcp-config {"mcpServers":{}}' \
     "--settings /test/claude_settings.json" "--system-prompt-file /test/investigator_prompt.md" \
     "--permission-mode dontAsk" "--permission-prompts none" "--max-turns 80" \
     "--model claude-test-digest" "--effort test-effort"; do
@@ -156,6 +170,20 @@ if grep -q "permission denials this run: 2" "$WORK/out" && grep -q "model run: c
     pass "refused tool calls and the turn count are logged"
 else
     fail "denials not logged: $(cat "$WORK/out")"
+fi
+
+sha=$(origin_head)
+if head -1 "$WORK/claude.stdin" | grep -qF "cloned at $WORK/repo (your working directory), main at commit $sha." &&
+    ! head -1 "$WORK/claude.stdin" | grep -q Warning; then
+    pass "the prompt opens with the clone and its commit ($sha)"
+else
+    fail "prompt head: $(head -1 "$WORK/claude.stdin")"
+fi
+if [ "$(sed -n 3,4p "$plan")" = "- **Severity:** non-issue
+- **Repo commit:** $sha" ]; then
+    pass "the plan is stamped with the commit, at the end of its header list"
+else
+    fail "plan: $(cat "$plan")"
 fi
 
 printf '\n── Max turns: a failure that still records what it used\n'
@@ -206,6 +234,55 @@ if [ "$RC" -eq 124 ] && grep -q 'timed out after 600s' "$WORK/out"; then
 else
     fail "rc=$RC out: $(cat "$WORK/out")"
 fi
+
+printf '\n── The repo clone\n'
+# A plan as the prompt asks for it: the stamp goes between the header list
+# and the body.
+result success false 0 '===PLAN===
+# check_x pages on a healthy host
+
+- **Severity:** degraded
+- **Action:** repo-change
+- **Fixes incidents:** cobra.check_x
+- **Deployed matches repo:** yes
+
+## What is wrong
+- **Not a header:** a list in the body.
+===SUMMARY===
+check_x is wrong.'
+echo two > "$WORK/seed/f" && gitq -C "$WORK/seed" commit -qam two && gitq -C "$WORK/seed" push -q origin HEAD:main 2>/dev/null
+rm -f "$WORK"/plans/*.md
+run
+sha=$(origin_head)
+if [ "$(git -C "$WORK/repo" rev-parse --short=12 HEAD)" = "$sha" ] &&
+    [ "$(grep -A2 -F -- '- **Deployed matches repo:** yes' "$WORK"/plans/*.md)" = "- **Deployed matches repo:** yes
+- **Repo commit:** $sha" ] && [ "$(grep -c 'Repo commit' "$WORK"/plans/*.md)" -eq 1 ]; then
+    pass "a new commit on main is fetched before the run, and stamped once, before the body ($sha)"
+else
+    fail "clone at $(git -C "$WORK/repo" rev-parse --short=12 HEAD), origin $sha, plan: $(cat "$WORK"/plans/*.md)"
+fi
+
+git -C "$WORK/repo" remote set-url origin "$WORK/nowhere.git"
+rm -f "$WORK"/plans/*.md
+run
+if [ "$RC" -eq 0 ] && grep -q 'WARN: repo clone: refresh failed' "$WORK/out" &&
+    head -1 "$WORK/claude.stdin" | grep -qF "main at commit $sha. Warning: refresh failed, may be behind main" &&
+    grep -qF -- "- **Repo commit:** $sha (refresh failed, may be behind main" "$WORK"/plans/*.md; then
+    pass "a failed refresh still runs, and the log, prompt and stamp all say so"
+else
+    fail "rc=$RC out: $(cat "$WORK/out") stdin: $(head -1 "$WORK/claude.stdin")"
+fi
+
+mv "$WORK/repo" "$WORK/repo.away"
+rm -f "$WORK"/plans/*.md
+run
+if [ "$RC" -eq 0 ] && head -1 "$WORK/claude.stdin" | grep -qF "Repo: no clone is available this run (no clone at $WORK/repo)" &&
+    grep -qxF -- "- **Repo commit:** none (no clone at $WORK/repo)" "$WORK"/plans/*.md; then
+    pass "no clone: the run goes ahead, and the prompt and stamp say there is none"
+else
+    fail "rc=$RC stdin: $(head -1 "$WORK/claude.stdin") plan: $(cat "$WORK"/plans/*.md)"
+fi
+mv "$WORK/repo.away" "$WORK/repo"
 
 printf '\n'
 if [ "$failures" -eq 0 ]; then

@@ -5,7 +5,8 @@
 # Runs on the laptop, which cannot setuid, so `id`, `setpriv`, `timeout` and
 # `pkill` are stubs. What this pins is the launcher's own logic: it refuses to
 # run unprivileged or without the token, drops privileges with no_new_privs as
-# the model account and in its home, passes arguments and stdin (the prompt)
+# the model account, with its HOME but in the repo clone (the only place
+# --restricted lets the file tools reach), passes arguments and stdin (the prompt)
 # through untouched, returns claude's status (or the time limit's 124)
 # unchanged, and clears the account's processes afterwards either way. The
 # boundary itself is proven live on agent-lxc (docs/AGENT_LXC.md, PER-122).
@@ -26,11 +27,12 @@ failures=0
 pass() { printf '   ✓ %s\n' "$1"; }
 fail() { printf '   ✗ %s\n' "$1"; failures=$((failures + 1)); }
 
-mkdir -p "$WORK/bin" "$WORK/home"
+mkdir -p "$WORK/bin" "$WORK/home" "$WORK/repo"
 
 python3 "$REPO_ROOT/tests/lib/render_j2.py" "$TEMPLATE" "$WORK/run_model.sh" \
     agent_model_user=investigator \
     agent_model_home="$WORK/home" \
+    agent_repo_dir="$WORK/repo" \
     agent_model_launcher="$WORK/run_model.sh" \
     primary_user=choco \
     agent_run_timeout_seconds=600 \
@@ -116,7 +118,7 @@ for opt in --reuid=investigator --regid=investigator --init-groups --no-new-priv
         fail "setpriv missing $opt: $(cat "$WORK/setpriv.args" 2>/dev/null)"
     fi
 done
-for kv in "HOME=$WORK/home" USER=investigator LOGNAME=investigator SHELL=/bin/sh "PWD=$WORK/home" KEY=tok-test; do
+for kv in "HOME=$WORK/home" USER=investigator LOGNAME=investigator SHELL=/bin/sh "PWD=$WORK/repo" KEY=tok-test; do
     if grep -qx -- "$kv" "$WORK/setpriv.env" 2>/dev/null; then
         pass "hands over $kv"
     else
