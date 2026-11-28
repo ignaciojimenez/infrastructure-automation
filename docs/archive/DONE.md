@@ -103,7 +103,7 @@ Verified:
 - On cobra, before the vault keys existed, the assert refused (`failed=1`, `changed=0`, daemon never stopped).
 - Deploy diff touched only `rpc-username` and `rpc-password`. Two further real runs: the settings template `ok` after each daemon stop/write. Daemon running; unauthenticated RPC returns 401.
 
-**Not done here:** the role still stops and starts the daemon on every run (`changed=2` is its floor), and any task failing between those two leaves Transmission down. The unit has `ExecReload` (SIGHUP); moving to template plus a reload handler is the textbook fix, not built.
+**Then: the role no longer stops the daemon to configure it.** The settings template is written while the daemon runs and notifies a reload (SIGHUP), as Debian's `README.json` and upstream document. In 3.00 a reload re-reads `settings.json` and re-applies every session setting, RPC server included (`daemon_reconfigure` → `tr_sessionSet`), so the daemon's write-back at exit matches the file. The restart handler is gone. Proven on cobra: a plain run `changed=0` (the role's first ever); a forced `rpc-whitelist` of `127.0.0.1` turned the laptop's 401 into 403 with the same PID; reverting gave 401, same PID; after a daemon restart, `--check` stayed `changed=0`. The unit test fails on main for a stop/restart or a missing reload notify.
 
 ## 2026-11-28 — an HA entity alert keys by the device that failed, so a second device is investigated (PER-184)
 

@@ -30,13 +30,12 @@
     append: true
   tags: [transmission, users]
 
-- name: Stop transmission daemon for configuration
-  become: true
-  ansible.builtin.service:
-    name: transmission-daemon
-    state: stopped
-  tags: [transmission, config]
-
+# Written while the daemon runs, then applied with a reload (SIGHUP), the way
+# Debian's README.json and upstream document. A reload re-reads settings.json
+# and re-applies every session setting, RPC server included (3.00:
+# daemon_reconfigure → tr_sessionSet), so the daemon's write-back at exit
+# matches the file. The role used to stop the daemon here and start it at the
+# end, so any failure in between left Transmission down (2026-11-28).
 - name: Configure transmission settings
   become: true
   ansible.builtin.template:
@@ -47,12 +46,12 @@
     mode: '0600'
     backup: true
   tags: [transmission, config]
-  notify: restart transmission
+  notify: reload transmission
 
 # No owner: on cobra these live on an exFAT mount, which cannot store one (its
 # uid comes from the mount options), so setting it failed every run. That
-# failure landed after the daemon was stopped and before it was started again,
-# leaving Transmission down (2026-11-28). Access is by group: the daemon user is
+# failure left Transmission down while the role still stopped the daemon to
+# configure it (2026-11-28). Access is by group: the daemon user is
 # in media, and the mount's gid and dmask already give media 0775.
 - name: Ensure download directories exist
   become: true
