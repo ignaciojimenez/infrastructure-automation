@@ -169,9 +169,10 @@ spent quota makes runs fail, not bill; the failure alert quotes the reason.
   have cost at API prices (forced: $0.02 for a one-word reply). That number is the quota
   proxy everything below counts. Historical API-key figures, same units: healthy fleet ≈
   the weekly digest, ~$2/month; each genuinely new problem ~$0.20–0.45, once per (host,
-  subject) (Sonnet 5). The 2026-09-13 raspotify outage replayed against the incident
+  subject) (Sonnet 5; Opus at high effort since 2026-11-28, about twice that per token
+  and not yet measured). The 2026-09-13 raspotify outage replayed against the incident
   dedup: 2 runs / $0.61.
-- **Daily cap** `agent_daily_spend_cap_usd` ($2.00, in those notional dollars): past it,
+- **Daily cap** `agent_daily_spend_cap_usd` ($6.00 since the move to Opus, $2.00 before, in those notional dollars): past it,
   anomaly and Slack investigations pause until 00:00 UTC (the digest still runs) with one
   throttled `#home-alerts` warning. It now protects his quota rather than a bill. A run
   that ends badly (max turns, a refused request) records what it used; only a timed-out
@@ -184,7 +185,7 @@ spent quota makes runs fail, not bill; the failure alert quotes the reason.
   and redeploy.
 
 Tuning levers if you want it cheaper: raise `agent_incident_quiet_hours` or
-`agent_incident_max_age_days`, lower `agent_daily_spend_cap_usd`, or lower the model (`agent_monitor_model` / `agent_digest_model` in `group_vars/agent.yml`, Claude Code model ids).
+`agent_incident_max_age_days`, lower `agent_daily_spend_cap_usd`, or lower the model (`agent_monitor_model` / `agent_digest_model` in `group_vars/agent.yml`, Claude Code model ids or aliases) or `agent_effort`.
 
 ---
 

@@ -112,12 +112,13 @@ enable_agent_investigate: true
 # Claude Code model ids, per mode (--model). A model change is a change here
 # plus a redeploy, no code change. See docs/ARCHITECTURE_DECISIONS.md.
 #
-# Investigation drives real diagnosis a human acts on, so it runs on Sonnet 5.
-# The earlier Haiku choice optimized a tier where cost barely matters:
-# investigations are 1-3/day, so Sonnet costs ~$0.30-0.60/mo more — noise —
-# while being materially better at cross-host correlation and root cause.
-# Haiku confirmed non-issues fine but is shallow on real root cause.
-agent_monitor_model: "claude-sonnet-5"
+# Investigation drives real diagnosis a human acts on, and its plans feed the
+# builder: Opus at high effort (agent_effort), Ignacio's call 2026-11-28, the
+# same as the builder's. A builder review found Tier 2 plans shipping 5 of 17
+# against 7 of 9 for hand-written specs; the misses were reasoning ones. The
+# alias floats to the current Opus, as the builder's does. Sonnet 5 before
+# that, Haiku before Sonnet (shallow on real root cause).
+agent_monitor_model: "opus"
 agent_digest_model: "claude-sonnet-5"
 
 # ============================================================

@@ -11,7 +11,7 @@
 # What it pins:
 #   * the flags that make the run safe headless are passed, every time;
 #   * the prompt reaches claude on stdin, never argv;
-#   * the digest runs on its own model;
+#   * the digest runs on its own model, at agent_effort;
 #   * a run that ends badly still records what it used (max turns, a refused
 #     request), and the alert says why it failed;
 #   * a result that is not JSON, and a timeout, are failures, not empty plans.
@@ -48,6 +48,7 @@ python3 "$REPO_ROOT/tests/lib/render_j2.py" "$TEMPLATE" "$WORK/investigate.sh" \
     agent_monitor_model=claude-test-monitor \
     agent_digest_model=claude-test-digest \
     agent_max_turns=40 \
+    agent_effort=test-effort \
     agent_claude_settings_file=/test/claude_settings.json \
     agent_claude_prompt_file=/test/investigator_prompt.md \
     agent_model_run="$WORK/bin/claude" || exit 1
@@ -124,7 +125,7 @@ args=$(tr '\n' ' ' < "$WORK/claude.args")
 for pair in "--output-format json" "--tools Bash" '--mcp-config {"mcpServers":{}}' \
     "--settings /test/claude_settings.json" "--system-prompt-file /test/investigator_prompt.md" \
     "--permission-mode dontAsk" "--permission-prompts none" "--max-turns 40" \
-    "--model claude-test-digest"; do
+    "--model claude-test-digest" "--effort test-effort"; do
     case "$args" in
         *"$pair "*) pass "passes $pair" ;;
         *) fail "missing '$pair' in: $args" ;;

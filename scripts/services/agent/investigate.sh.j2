@@ -41,6 +41,7 @@ DIGEST_MODEL="{{ agent_digest_model }}"
 # The model for the next run_agent; the digest switches it.
 RUN_MODEL_ID="$MONITOR_MODEL"
 MAX_TURNS={{ agent_max_turns }}
+EFFORT="{{ agent_effort }}"
 # Root-owned: the permission rules and the whole system prompt.
 CLAUDE_SETTINGS="{{ agent_claude_settings_file }}"
 CLAUDE_PROMPT="{{ agent_claude_prompt_file }}"
@@ -391,7 +392,8 @@ run_agent() {
         --strict-mcp-config --mcp-config '{"mcpServers":{}}' \
         --settings "$CLAUDE_SETTINGS" --system-prompt-file "$CLAUDE_PROMPT" \
         --permission-mode dontAsk --permission-prompts none \
-        --max-turns "$MAX_TURNS" --model "$RUN_MODEL_ID" 2> "$MODEL_ERR")
+        --max-turns "$MAX_TURNS" --model "$RUN_MODEL_ID" --effort "$EFFORT" \
+        2> "$MODEL_ERR")
     AGENT_RC=$?
     if [ "$AGENT_RC" -eq 124 ]; then
         AGENT_OUTPUT="the model run timed out after {{ agent_run_timeout_seconds }}s and was killed"

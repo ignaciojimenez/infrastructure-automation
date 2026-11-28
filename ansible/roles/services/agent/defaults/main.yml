@@ -158,6 +158,9 @@ agent_claude_channel: stable
 agent_monitor_model: "claude-haiku-4-5"
 # The weekly digest is one-shot and reads a week of context; worth a better model.
 agent_digest_model: "claude-sonnet-5"
+# --effort for every Tier 2 run (low, medium, high, xhigh, max). Opus 5.5's own
+# default is medium, so it is set explicitly.
+agent_effort: high
 
 # Bounds a runaway loop (--max-turns). An investigation that cannot conclude in
 # this many turns is one a human should look at anyway.
@@ -243,9 +246,12 @@ agent_incident_max_age_days: 7
 
 # Backstop, not the control: past this much Tier 2 spend in one UTC day the
 # anomaly and Slack modes stop until midnight UTC (the weekly digest still
-# runs). The worst real day measured so far would have been ~$1.11 under the
-# incident dedup, digest included; this sits above it. 0 disables.
-agent_daily_spend_cap_usd: 2.00
+# runs). The worst real day measured so far was ~$1.11 on Sonnet 5 under the
+# incident dedup, digest included. Opus is twice Sonnet's per-token price and
+# high effort adds tokens, so $2 became $6 (2026-11-28); an Opus run is not
+# measured yet. On the subscription these dollars are notional: the cap guards
+# Ignacio's quota, not a bill. 0 disables.
+agent_daily_spend_cap_usd: 6.00
 
 # Weekly digest — Sunday morning, offset from the hourly sweep.
 agent_digest_weekday: "0"
