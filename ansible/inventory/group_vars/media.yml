@@ -46,7 +46,7 @@ samba_shares:
 # Cobra Scripts Configuration
 cobra_folder: "{{ home_dir }}/.cobra"
 enable_cobra_scripts: true
-enable_cobra_rss: true
+enable_cobra_rss: false  # series feed retired 2026-11-28; streaming replaced it
 
 # Finished downloads: Transmission's done-script sorts them (transmission role)
 enable_transmission_sorting: true
