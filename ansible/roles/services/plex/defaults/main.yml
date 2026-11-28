@@ -11,3 +11,10 @@ plex_distro_url: "https://repo.plex.tv/deb/"
 # Backup
 enable_plex_backup: true
 plex_backup_frequency: "weekly"
+
+# Server preferences the repo owns, as {Plex setting id: value}. Empty: the role
+# leaves Plex's own settings alone. Ids are Plex's, as Plex Web names its inputs
+# (input_<id>_c); tasks/preferences.yml sets only the ones that differ.
+plex_preferences: {}
+plex_api_url: "http://127.0.0.1:32400"
+plex_preferences_file: "/var/lib/plexmediaserver/Library/Application Support/Plex Media Server/Preferences.xml"

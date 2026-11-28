@@ -41,6 +41,21 @@ samba_shares:
     # No owner/group/mode: the share is the exFAT drive, which cannot store them;
     # uid/gid/umask come from its mount options (media_storage.yml).
 
+# Plex server settings decided on 2026-11-28 (docs/archive/DONE.md). Keys are
+# Plex's own setting ids; the plex role sets them over the local API.
+plex_preferences:
+  # Every trusted VLAN and the WireGuard peers count as local, so no remote
+  # bandwidth limit applies at home or on the VPN. Guest (200) stays remote.
+  LanNetworksBandwidth: "10.30.20.0/24,10.30.40.0/24,10.30.41.0/24,10.30.80.0/24,10.30.100.0/24"
+  # File-change scans already catch new files; the full scan is a 12 h safety net.
+  ScheduledLibraryUpdateInterval: 43200
+  ScannerLowPriority: true
+  # No client uses DLNA, and it serves the library to VLAN 40 without a login.
+  DlnaEnabled: false
+  # Maintenance ends before plex's weekly 04:00 backup stops the server.
+  ButlerStartHour: 1
+  ButlerEndHour: 4
+
 # Finished downloads: Transmission's done-script sorts them (transmission role)
 enable_transmission_sorting: true
 transmission_movies_dir: "{{ external_drive_mount }}/Video/Peliculas_pending"

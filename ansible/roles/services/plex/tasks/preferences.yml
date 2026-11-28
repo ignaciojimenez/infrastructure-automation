@@ -1,0 +1,100 @@
+---
+# Plex keeps its settings in Preferences.xml and rewrites that file itself, so
+# the role sets them through the server's local API instead: read every setting,
+# change only those that differ from plex_preferences, read them back.
+#
+# Booleans go over the API as 1/0, and every value is compared as a string, so
+# true, 1 and "1" are the same setting. --check reports what would change and
+# sends nothing.
+
+- name: Read the Plex token the local API needs
+  become: true
+  ansible.builtin.slurp:
+    src: "{{ plex_preferences_file }}"
+  register: plex_preferences_xml
+  no_log: true
+
+- name: Keep the Plex token to this play
+  ansible.builtin.set_fact:
+    plex_api_token: "{{ plex_preferences_xml.content | b64decode | regex_search('PlexOnlineToken=\"([^\"]+)\"', '\\1') | first }}"
+  no_log: true
+
+- name: Read the server's current preferences
+  ansible.builtin.uri:
+    url: "{{ plex_api_url }}/:/prefs"
+    headers:
+      X-Plex-Token: "{{ plex_api_token }}"
+      Accept: application/json
+  register: plex_preferences_before
+  check_mode: false
+  no_log: true
+
+- name: Require every managed preference to exist on this server
+  ansible.builtin.assert:
+    that: missing | length == 0
+    fail_msg: "Plex has no setting named {{ missing | join(', ') }}; check the id in plex_preferences"
+    quiet: true
+  vars:
+    missing: "{{ plex_preferences.keys() | difference(plex_preferences_before.json.MediaContainer.Setting | map(attribute='id')) }}"
+
+- name: Start with nothing to change
+  ansible.builtin.set_fact:
+    plex_preferences_changes: []
+
+- name: Work out which preferences differ
+  ansible.builtin.set_fact:
+    plex_preferences_changes: "{{ plex_preferences_changes + [{'id': item.key, 'from': have, 'to': want}] }}"
+  loop: "{{ plex_preferences | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  vars:
+    current: "{{ plex_preferences_before.json.MediaContainer.Setting | items2dict(key_name='id', value_name='value') }}"
+    have: "{{ (('1' if current[item.key] else '0') if current[item.key] is boolean else current[item.key] | string) }}"
+    want: "{{ (('1' if item.value else '0') if item.value is boolean else item.value | string) }}"
+  when: have != want
+
+- name: Plex preferences that differ
+  ansible.builtin.debug:
+    msg: "{{ plex_preferences_changes }}"
+  changed_when: true
+  when: plex_preferences_changes | length > 0
+
+- name: Set the preferences that differ
+  ansible.builtin.uri:
+    url: "{{ plex_api_url }}/:/prefs?{{ {item.id: item.to} | urlencode }}"
+    method: PUT
+    headers:
+      X-Plex-Token: "{{ plex_api_token }}"
+  loop: "{{ plex_preferences_changes }}"
+  changed_when: true
+  no_log: true
+  when: not ansible_check_mode
+
+# A 200 is not proof: read the values back and compare them the same way.
+- name: Read the preferences back
+  ansible.builtin.uri:
+    url: "{{ plex_api_url }}/:/prefs"
+    headers:
+      X-Plex-Token: "{{ plex_api_token }}"
+      Accept: application/json
+  register: plex_preferences_after
+  no_log: true
+  when:
+    - not ansible_check_mode
+    - plex_preferences_changes | length > 0
+
+- name: Require every managed preference to hold its value
+  ansible.builtin.assert:
+    that: have == want
+    fail_msg: "Plex {{ item.key }} is {{ have }} after the change, not {{ want }}"
+    quiet: true
+  loop: "{{ plex_preferences | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  vars:
+    current: "{{ plex_preferences_after.json.MediaContainer.Setting | items2dict(key_name='id', value_name='value') }}"
+    have: "{{ (('1' if current[item.key] else '0') if current[item.key] is boolean else current[item.key] | string) }}"
+    want: "{{ (('1' if item.value else '0') if item.value is boolean else item.value | string) }}"
+  when:
+    - not ansible_check_mode
+    - plex_preferences_changes | length > 0
