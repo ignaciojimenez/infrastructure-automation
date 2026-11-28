@@ -1098,10 +1098,11 @@ VLAN 80 (WiFi VPN) held a single client at probe time, using a **randomised
 MAC** (locally-administered bit set) — i.e. a phone or laptop with iOS/macOS
 private WiFi addressing on.
 
-**One IoT device may reach one service on VLAN 40 (2026-11-28):** a Plex client,
-to Plex on cobra (TCP 32400), through a single-host pass rule on VLAN100_IoT.
-Before it the IoT default deny dropped every direct connection and Plex fell back
-to its relay. The device, its address and the rule are in
+**Two IoT hosts may reach one service on VLAN 40 (2026-11-28):** a Plex client
+and Home Assistant, each to Plex on cobra (TCP 32400), each through its own
+single-host pass rule on VLAN100_IoT. Before them the IoT default deny dropped
+every direct connection: Plex fell back to its relay, and Home Assistant could not
+reach the server at all. The devices, their addresses and the rules are in
 `docs/local/FIREWALL_EXCEPTIONS.md` (untracked, per disclosure tiering).
 
 ---

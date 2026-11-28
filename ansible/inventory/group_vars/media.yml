@@ -55,6 +55,11 @@ plex_preferences:
   # Maintenance ends before plex's weekly 04:00 backup stops the server.
   ButlerStartHour: 1
   ButlerEndHour: 4
+  # Intro and credit detection decode each new file's audio. On arrival, 73
+  # sorted files kept cobra's load at 6-9 all evening (2026-11-28); in the
+  # maintenance window the skip buttons appear by morning instead.
+  GenerateIntroMarkerBehavior: scheduled
+  GenerateCreditsMarkerBehavior: scheduled
 
 # Finished downloads: Transmission's done-script sorts them (transmission role)
 enable_transmission_sorting: true

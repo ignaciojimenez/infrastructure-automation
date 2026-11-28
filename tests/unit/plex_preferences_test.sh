@@ -78,7 +78,7 @@ with open(os.path.join(WORK, "port"), "w") as f:
 srv.serve_forever()
 EOF
 
-# Plex's defaults for the six settings cobra manages.
+# Plex's defaults for the settings cobra manages, plus one it does not.
 reset_state() { # [ignore_put]
     cat > "$WORK/state.json" <<EOF
 {"ignore_put": ${1:-false}, "settings": {
@@ -88,6 +88,8 @@ reset_state() { # [ignore_put]
  "DlnaEnabled": {"type": "bool", "value": true},
  "ButlerStartHour": {"type": "int", "value": 2},
  "ButlerEndHour": {"type": "int", "value": 5},
+ "GenerateIntroMarkerBehavior": {"type": "text", "value": "asap"},
+ "GenerateCreditsMarkerBehavior": {"type": "text", "value": "asap"},
  "GdmEnabled": {"type": "bool", "value": true}}}
 EOF
     : > "$WORK/puts.log"
@@ -129,7 +131,7 @@ puts() { grep -c . "$WORK/puts.log"; }
 value() { python3 -c "import json,sys; print(json.load(open('$WORK/state.json'))['settings'][sys.argv[1]]['value'])" "$1"; }
 show() { sed 's/^/        /' "$WORK/out" | tail -12; }
 
-# 1 ── --check: reports the six differences, sends nothing.
+# 1 ── --check: reports the differences, sends nothing.
 if play --check && [ "$(puts)" -eq 0 ] && [ "$(changed)" -ge 1 ]; then
     pass "--check reports changes (changed=$(changed)) and sends no PUT"
 else
@@ -137,10 +139,11 @@ else
 fi
 
 # 2 ── real run: one PUT per differing setting, booleans as 1/0, values hold.
-if play && [ "$(puts)" -eq 6 ]; then
-    pass "a real run sends one PUT for each of the 6 differing settings"
+WANT=$(grep -c '^  [A-Za-z]*:' "$WORK/prefs.yml")
+if play && [ "$(puts)" -eq "$WANT" ]; then
+    pass "a real run sends one PUT for each of the $WANT differing settings"
 else
-    fail "real run: expected success and 6 PUTs, got $(puts)"; show
+    fail "real run: expected success and $WANT PUTs, got $(puts)"; show
 fi
 if grep -qx 'DlnaEnabled=0' "$WORK/puts.log" && grep -qx 'ScannerLowPriority=1' "$WORK/puts.log"; then
     pass "booleans go over the API as 1/0"
@@ -152,10 +155,11 @@ if grep -qx 'LanNetworksBandwidth=10.30.20.0%2F24%2C10.30.40.0%2F24%2C10.30.41.0
 else
     fail "the LAN list was not sent URL-encoded: $(grep Lan "$WORK/puts.log")"
 fi
-if [ "$(value DlnaEnabled)" = False ] && [ "$(value ButlerEndHour)" = 4 ] && [ "$(value GdmEnabled)" = True ]; then
+if [ "$(value DlnaEnabled)" = False ] && [ "$(value ButlerEndHour)" = 4 ] \
+    && [ "$(value GenerateIntroMarkerBehavior)" = scheduled ] && [ "$(value GdmEnabled)" = True ]; then
     pass "the server holds the new values; an unmanaged setting is untouched"
 else
-    fail "server state: DlnaEnabled=$(value DlnaEnabled) ButlerEndHour=$(value ButlerEndHour) GdmEnabled=$(value GdmEnabled)"
+    fail "server state: DlnaEnabled=$(value DlnaEnabled) ButlerEndHour=$(value ButlerEndHour) Intro=$(value GenerateIntroMarkerBehavior) GdmEnabled=$(value GdmEnabled)"
 fi
 
 # 3 ── second run: nothing differs, nothing sent.
