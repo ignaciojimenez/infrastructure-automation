@@ -163,13 +163,18 @@ agent_digest_model: "claude-sonnet-5"
 agent_effort: high
 
 # Bounds a runaway loop (--max-turns). An investigation that cannot conclude in
-# this many turns is one a human should look at anyway.
+# this many turns is one a human should look at anyway. Hitting it FAILS the
+# run (error_max_turns); OpenCode's step cap forced a summary instead.
 agent_max_turns: 40
+# The digest reads every host, so it needs more. Forced 2026-11-28: on Sonnet 5
+# it ended error_max_turns at 41 of 40, 4 min, $1.12, with nothing posted.
+agent_digest_max_turns: 80
 
 # Hard wall-clock cap on a single model run, enforced by the launcher. A run
-# that hangs holds the flock and stalls all Tier 2 work. 10 min is well above a
-# normal investigation (~2-5 min).
-agent_run_timeout_seconds: 600
+# that hangs holds the flock and stalls all Tier 2 work. 15 min: a digest of 80
+# turns at the pace measured above is ~8 min, and Opus at high effort is not
+# yet measured. A normal investigation took ~2-5 min on Sonnet.
+agent_run_timeout_seconds: 900
 
 # Credentials live in a 0600 env file sourced by the scripts — never in a cron
 # argument, where `crontab -l`, `ps`, and cron mail would all leak them.

@@ -55,6 +55,7 @@ python3 "$REPO_ROOT/tests/lib/render_j2.py" \
     agent_monitor_model=claude-test-monitor \
     agent_digest_model=claude-test-digest \
     agent_max_turns=40 \
+    agent_digest_max_turns=80 \
     agent_effort=test-effort \
     agent_claude_settings_file=/test/claude_settings.json \
     agent_claude_prompt_file=/test/investigator_prompt.md \

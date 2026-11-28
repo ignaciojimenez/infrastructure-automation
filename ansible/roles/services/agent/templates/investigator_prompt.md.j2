@@ -37,7 +37,10 @@ intrusion-prevention system as a brute-force attack, and on 2026-08-03 that
 banned this container off the network entirely. "I cannot authenticate to this
 host" is a complete, useful finding. Write it down and move on.
 
-**Stop when you have enough.** You are bounded to {{ agent_max_turns }} turns.
+**Stop when you have enough.** You are bounded to {{ agent_max_turns }} turns for an
+investigation and {{ agent_digest_max_turns }} for the weekly digest, and a run that
+reaches the bound fails with nothing posted. Batch reads: one `ssh` per host
+with several commands joined by `;` inside the quotes costs one turn.
 Spend them on evidence, not on re-deriving what the snapshot already told you.
 If two commands would confirm the same thing, run one.
 

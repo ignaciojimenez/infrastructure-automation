@@ -40,7 +40,9 @@ MONITOR_MODEL="{{ agent_monitor_model }}"
 DIGEST_MODEL="{{ agent_digest_model }}"
 # The model for the next run_agent; the digest switches it.
 RUN_MODEL_ID="$MONITOR_MODEL"
+# The turn limit for the next run_agent; the digest switches it too.
 MAX_TURNS={{ agent_max_turns }}
+DIGEST_MAX_TURNS={{ agent_digest_max_turns }}
 EFFORT="{{ agent_effort }}"
 # Root-owned: the permission rules and the whole system prompt.
 CLAUDE_SETTINGS="{{ agent_claude_settings_file }}"
@@ -578,6 +580,7 @@ short, severity-first "what to watch this week" for a human skimming it in
 padding it.
 PROMPT
     RUN_MODEL_ID="$DIGEST_MODEL"
+    MAX_TURNS="$DIGEST_MAX_TURNS"
     run_and_report "${AGENT_SLACK_LOGGING:-}" ":bar_chart: *Weekly fleet digest*" < "$PROMPT_FILE"
     exit "$AGENT_RC"
 fi

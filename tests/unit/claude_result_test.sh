@@ -48,6 +48,7 @@ python3 "$REPO_ROOT/tests/lib/render_j2.py" "$TEMPLATE" "$WORK/investigate.sh" \
     agent_monitor_model=claude-test-monitor \
     agent_digest_model=claude-test-digest \
     agent_max_turns=40 \
+    agent_digest_max_turns=80 \
     agent_effort=test-effort \
     agent_claude_settings_file=/test/claude_settings.json \
     agent_claude_prompt_file=/test/investigator_prompt.md \
@@ -124,7 +125,7 @@ done
 args=$(tr '\n' ' ' < "$WORK/claude.args")
 for pair in "--output-format json" "--tools Bash" '--mcp-config {"mcpServers":{}}' \
     "--settings /test/claude_settings.json" "--system-prompt-file /test/investigator_prompt.md" \
-    "--permission-mode dontAsk" "--permission-prompts none" "--max-turns 40" \
+    "--permission-mode dontAsk" "--permission-prompts none" "--max-turns 80" \
     "--model claude-test-digest" "--effort test-effort"; do
     case "$args" in
         *"$pair "*) pass "passes $pair" ;;
@@ -151,7 +152,7 @@ else
     fail "logging post: $(cat "$WORK/posts/LOGHOOK" 2>/dev/null)"
 fi
 if [ "$(ledger)" = "0.4321" ]; then pass "ledger records 0.4321"; else fail "ledger: $(ledger)"; fi
-if grep -q "permission denials this run: 2" "$WORK/out" && grep -q "model run: claude-test-digest, success, 3 of 40 turns" "$WORK/out"; then
+if grep -q "permission denials this run: 2" "$WORK/out" && grep -q "model run: claude-test-digest, success, 3 of 80 turns" "$WORK/out"; then
     pass "refused tool calls and the turn count are logged"
 else
     fail "denials not logged: $(cat "$WORK/out")"
