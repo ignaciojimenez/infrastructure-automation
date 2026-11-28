@@ -11,13 +11,14 @@
 #
 # What is forced, not read: the attempt is on disk before the run starts; a
 # poller killed with SIGKILL mid-attempt is retried, and killed again is
-# handed back as "never finished"; the cap and the attempt limit hold.
+# handed back as "never finished"; the cap and the attempt limit hold; only a
+# newest plan saying repo-change with a passed Build check is attempted.
 
 set -u
 
 CDPATH=''
 REPO_ROOT=$(cd -- "$(dirname -- "$0")/../.." && pwd)
-TEMPLATE="$REPO_ROOT/scripts/services/workbench/fleet_builder_poll.sh.j2"
+TEMPLATE=${TEMPLATE:-"$REPO_ROOT/scripts/services/workbench/fleet_builder_poll.sh.j2"}
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 SH=${SH:-sh}
@@ -92,8 +93,12 @@ export STUB_CTL="$WORK/ctl" STUB_STATE="$WORK/state" STUB_LOG="$WORK/stub.log"
 # shellcheck disable=SC2016  # literal: written for another shell to expand
 PLAN='**Tier 2 investigation plan** — `/x/plans/p.md` on agent-lxc'
 
-# seed <ref> <with plan: 1|0> [state id] [labels] [description] — one issue
-# in the fake; agent/fleet unless labels say otherwise.
+# seed <ref> <plan> [state id] [labels] [description] — one issue in the
+# fake; agent/fleet unless labels say otherwise. <plan> is the newest Tier 2
+# plan's verdict: 1 (repo-change, Build check passed), host (host-action),
+# failed (repo-change, check failed), nostamp (repo-change, no check line), or
+# 0 for no plan. Under it there is always an older repo-change plan that
+# passed, so these prove the newest plan decides.
 seed() {
     python3 - "$FAKE_LINEAR_DB" "$1" "$2" "${3:-state-todo}" "$PLAN" \
         "${4:-label-fleet,label-broken}" "${5-$1 description}" <<'EOF'
@@ -102,9 +107,15 @@ path, ref, with_plan, state, plan, labels, description = sys.argv[1:]
 db = json.load(open(path)) if os.path.exists(path) else {"issues": [], "n": 0}
 db["n"] += 1
 comments = [{"body": "a human note", "createdAt": "2026-10-11T00:00:00Z"}]
-if with_plan == "1":
-    comments.append({"body": plan + "\n\nOLD PLAN", "createdAt": "2026-10-11T01:00:00Z"})
-    comments.append({"body": plan + "\n\nNEWEST PLAN: fix check_x.sh", "createdAt": "2026-10-11T02:00:00Z"})
+header = {
+    "1": "- **Action:** repo-change\n- **Repo commit:** abc\n- **Build check:** passed",
+    "host": "- **Action:** host-action\n- **Build check:** n/a (Action: host-action)",
+    "failed": "- **Action:** repo-change\n- **Build check:** failed — confidence is medium, not high",
+    "nostamp": "- **Action:** repo-change",
+}
+if with_plan != "0":
+    comments.append({"body": plan + "\n\n# t\n\n" + header["1"] + "\n\nOLD PLAN", "createdAt": "2026-10-11T01:00:00Z"})
+    comments.append({"body": plan + "\n\n# t\n\n- **Severity:** degraded\n" + header[with_plan] + "\n\nNEWEST PLAN: fix check_x.sh", "createdAt": "2026-10-11T02:00:00Z"})
 db["issues"].append({
     "id": f"iss-{db['n']}", "identifier": ref, "title": f"{ref} title", "description": description,
     "teamId": "team-per", "labelIds": labels.split(","), "stateId": state,
@@ -252,6 +263,64 @@ if state PER-905 | grep -q '^final [0-9]* handback ' && [ "$(state PER-905 | gre
     pass "a decline is handed back in the same run with the model's reason"
 else
     fail "decline: $(state PER-905) / $(cat "$WORK/out")"
+fi
+
+printf '\n── The Build check: only a buildable repo change is attempted\n'
+
+T3B=$((T0 + 3 * DAY + 3600))
+seed PER-930 host
+: > "$STUB_LOG"
+run "$T3B"
+if [ "$RC" -eq 0 ] && [ ! -s "$STUB_LOG" ] && [ -z "$(state PER-930)" ] &&
+   grep -q "1 with a plan that is not a repo change" "$WORK/out"; then
+    pass "a newest plan that says host-action waits: no attempt, no hand-back, nothing recorded"
+else
+    fail "host-action plan acted on: $(cat "$STUB_LOG") / $(state PER-930) / $(cat "$WORK/out")"
+fi
+python3 - "$FAKE_LINEAR_DB" <<'EOF'
+import json, sys
+db = json.load(open(sys.argv[1]))
+for i in db["issues"]:
+    if i["identifier"] == "PER-930":
+        i["stateId"] = "state-done"
+json.dump(db, open(sys.argv[1], "w"))
+EOF
+
+seed PER-931 failed
+run $((T3B + 60))
+if [ "$(runs attempt)" = 0 ] && [ "$(runs handback)" = 1 ] && state PER-931 | grep -q '^final [0-9]* handback ' &&
+   ! state PER-931 | grep -q started && ! cat "$WORK"/state/daily/* | grep -q PER-931 &&
+   grep -q "without trying: the Tier 2 plan is a repo change, but its Build spec did not pass" "$WORK/ctl/PER-931.handback" &&
+   grep -q "^- Build check: failed — confidence is medium, not high$" "$WORK/ctl/PER-931.handback"; then
+    pass "a failed Build check is handed back at once with its reasons, and spends no attempt"
+else
+    fail "failed check: $(cat "$STUB_LOG") / $(state PER-931) / $(cat "$WORK/ctl/PER-931.handback" 2>&1)"
+fi
+
+seed PER-932 nostamp
+: > "$STUB_LOG"
+run $((T3B + 120))
+if [ "$(runs attempt)" = 0 ] && state PER-932 | grep -q '^final [0-9]* handback ' &&
+   grep -q "^- Build check: no Build check on the plan" "$WORK/ctl/PER-932.handback"; then
+    pass "a repo-change plan with no Build check line is handed back, not built"
+else
+    fail "unstamped plan: $(cat "$STUB_LOG") / $(state PER-932) / $(cat "$WORK/out")"
+fi
+
+# A gated issue whose hand-back PR failed is handed back on the next run, not
+# attempted: the gate is on disk before the hand-back.
+seed PER-933 failed
+cp "$WORK/run.sh" "$WORK/run.ok"
+printf '#!/bin/sh\nexit 1\n' > "$WORK/run.sh"
+run $((T3B + 180))
+cp "$WORK/run.ok" "$WORK/run.sh"
+: > "$STUB_LOG"
+run $((T3B + 240))
+if [ "$(runs attempt)" = 0 ] && [ "$(runs handback)" = 1 ] && [ "$(state PER-933 | grep -c '^gated ')" = 1 ] &&
+   state PER-933 | grep -q '^final [0-9]* handback '; then
+    pass "a hand-back that failed after the gate is retried as a hand-back, never as an attempt"
+else
+    fail "gated retry: $(cat "$STUB_LOG") / $(state PER-933) / $(cat "$WORK/out")"
 fi
 
 printf '\n── Daily cap: attempts, per UTC day\n'

@@ -103,6 +103,17 @@ not be checked, state that here.>
 <Best explanation, with your confidence. If unknown, say so and state what
 additional evidence would settle it.>
 
+## Build spec
+<Only when Action is repo-change; otherwise write "n/a". Every field on one
+line.>
+- **Root cause:** <the defect in the repo, in one sentence: the code, not the symptom>
+- **Confidence:** high | medium | low — <why>
+- **Disproof:** <what you would have seen if this cause were wrong, and that you looked and did not see it>
+- **Change:** `<path in the clone>`, `<path>` (new)
+- **Must stop:** <the wrong behaviour, as input → what happens now; a test reproduces it>
+- **Must keep:** <the right behaviour the change must not break, as input → expected result; for a check, the real fault it must still catch>
+- **Out of scope:** <what the builder must not change, or "nothing else">
+
 ## Preconditions
 <Runnable checks that must still pass before the fix below is applied. This
 plan may be read hours after it was written — the operator re-verifies these
@@ -145,6 +156,22 @@ asked to write it:
   wedged service, free space, replace hardware, a phone or account setting.
 - `none` — self-resolved, benign, or monitor-only.
 
+**Build spec** is what an unattended builder implements, with no one to ask.
+It reads the code you name, changes it, and must write a test that fails on
+main by reproducing **Must stop** while **Must keep** still holds. A script
+checks the spec before the builder sees it and stamps the verdict as **Build
+check**; a spec that fails is handed back to a human and nothing is built:
+
+- every field filled in, on one line, with no `<placeholder>` left;
+- **Confidence** `high`: you reproduced the cause from the code and the host's
+  output, not from the symptom's shape. Anything less is honest, and fine, and
+  goes to a human;
+- each **Change** path in backticks, relative to the clone, and present at
+  the commit the prompt names, or followed by `(new)` in a directory that
+  exists. Paths you saw with Glob, not deployed paths like `~/.scripts/x.sh`;
+- **Deployed matches repo** not `no`: when the host runs other code than the
+  repo, the change you would ask for is built on code that is not running.
+
 **Fixes incidents** lists the incident keys (`host.subject`, exactly as the
 prompt tags them) that the repo change fixes, **one key per root cause**: when
 two alerts share a cause, name one of them, so the same fault is not built
@@ -158,6 +185,7 @@ Fleet context says so) with the repo's source, allowing for template
 variables. `no` names what differs; a host running something the repo no
 longer says is itself the finding, and the fix may be a deploy, not a code
 change. `n/a` when no repo-managed file is involved. A trusted script stamps
-**Repo commit** below your header; do not write it yourself.
+**Repo commit** and **Build check** below your header; do not write either
+yourself.
 
 {% include 'fleet_context.md.j2' %}

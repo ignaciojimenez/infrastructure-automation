@@ -407,6 +407,80 @@ repo_context() {
     fi
 }
 
+# build_check "<plan>" — investigate.sh's verdict on a plan's Build spec, the
+# one line the builder's poller trusts (fleet_builder_poll.sh): "passed",
+# "failed — <reasons>", or "n/a (Action: <verdict>)" when the plan is not a
+# repo change. The builder runs unattended from this spec, so every check is
+# one a script can make, and all of them are made against the clone at
+# REPO_COMMIT, the code the model read:
+#
+#   - the ## Build spec section has each field, none empty or a <placeholder>;
+#   - Confidence is high;
+#   - Deployed matches repo is not "no": when the host runs other code than the
+#     repo, the fix may be a deploy, and a code change would be built blind;
+#   - Change names at least one path in backticks, and each one is relative,
+#     exists at REPO_COMMIT, or is marked "(new)" in a directory that does.
+#
+# A spec can pass and still be wrong; this stops the ones that are visibly
+# incomplete or name code that is not there, which is how Tier 2's plans
+# were failing the builder (docs/WORKBENCH.md).
+BUILD_SPEC_FIELDS="Root cause|Confidence|Disproof|Change|Must stop|Must keep|Out of scope"
+build_check() {
+    BC_WHY=""
+    _bc_header() { printf '%s\n' "$1" | sed -n "s/^- \*\*$2:\*\*[[:space:]]*//p" | head -1; }
+    _bc_action=$(_bc_header "$1" Action | awk '{print $1}')
+    if [ "$_bc_action" != repo-change ]; then
+        printf 'n/a (Action: %s)\n' "${_bc_action:-none given}"
+        return 0
+    fi
+    _bc_spec=$(printf '%s\n' "$1" | awk '/^## Build spec[[:space:]]*$/ { f = 1; next } f && /^## / { f = 0 } f')
+    if [ -z "$(printf '%s' "$_bc_spec" | tr -d '[:space:]')" ]; then
+        bc_no "no Build spec section"
+    else
+        _bc_ifs=$IFS
+        IFS='|'
+        for _bc_f in $BUILD_SPEC_FIELDS; do
+            case "$(_bc_header "$_bc_spec" "$_bc_f" | tr -d '[:space:]')" in
+                ''|'<'*) bc_no "no $_bc_f" ;;
+            esac
+        done
+        IFS=$_bc_ifs
+        _bc_conf=$(_bc_header "$_bc_spec" Confidence | awk '{print tolower($1)}' | tr -cd 'a-z')
+        [ -z "$_bc_conf" ] || [ "$_bc_conf" = high ] || bc_no "confidence is $_bc_conf, not high"
+    fi
+    _bc_dep=$(_bc_header "$1" 'Deployed matches repo' | awk '{print tolower($1)}' | tr -cd 'a-z')
+    [ "$_bc_dep" != no ] || bc_no "the deployed code differs from the repo, so the fix may be a deploy"
+    if [ -z "${REPO_COMMIT:-}" ]; then
+        bc_no "no repo clone to check the paths against"
+    elif [ -n "$_bc_spec" ]; then
+        # One line per backticked path: "new <path>" when "(new)" follows it.
+        _bc_paths=$(_bc_header "$_bc_spec" Change | awk '{
+            s = $0
+            while (match(s, /`[^`]+`/)) {
+                p = substr(s, RSTART + 1, RLENGTH - 2); s = substr(s, RSTART + RLENGTH)
+                print ((s ~ /^[[:space:]]*[(]new[)]/) ? "new " : "old ") p
+            }}')
+        [ -n "$_bc_paths" ] || bc_no "Change names no path in backticks"
+        while read -r _bc_kind _bc_p; do
+            [ -n "$_bc_p" ] || continue
+            case "$_bc_p" in
+                /*|*..*|'~'*) bc_no "\`$_bc_p\` is not a path in the repo"; continue ;;
+            esac
+            git -C "$REPO_DIR" cat-file -e "$REPO_COMMIT:$_bc_p" 2>/dev/null && continue
+            _bc_d=$(dirname "$_bc_p")
+            if [ "$_bc_kind" != new ]; then
+                bc_no "\`$_bc_p\` does not exist at $REPO_COMMIT and is not marked (new)"
+            elif [ "$_bc_d" != . ] && ! git -C "$REPO_DIR" cat-file -e "$REPO_COMMIT:$_bc_d" 2>/dev/null; then
+                bc_no "\`$_bc_p\` is new, but \`$_bc_d\` does not exist at $REPO_COMMIT"
+            fi
+        done <<EOF
+$_bc_paths
+EOF
+    fi
+    if [ -z "$BC_WHY" ]; then echo passed; else printf 'failed — %s\n' "$BC_WHY"; fi
+}
+bc_no() { BC_WHY="${BC_WHY:+$BC_WHY; }$1"; }
+
 # run_agent — prompt on stdin, model RUN_MODEL_ID. Claude Code's
 # --output-format json is one result object: the final text in .result, the
 # run's cost in .total_cost_usd, how it ended in .subtype. Sets AGENT_OUTPUT,
@@ -522,10 +596,14 @@ run_and_report() {
         _summary=$(printf '%s\n' "$_plan" | grep -v '^[[:space:]]*$' | head -6)
     fi
 
-    # Stamp the commit the model read, at the end of the header list. Written
-    # here, not by the model: a builder trusts this line to say which code the
-    # diagnosis was checked against.
-    _stamp="- **Repo commit:** ${REPO_COMMIT:-none}${REPO_NOTE:+ ($REPO_NOTE)}"
+    # Stamp the commit the model read and the Build check, at the end of the
+    # header list. Written here, not by the model: the builder trusts these
+    # lines, so any the model wrote are deleted first, wherever they are.
+    _plan=$(printf '%s\n' "$_plan" | sed -e '/^- \*\*Repo commit:\*\*/d' -e '/^- \*\*Build check:\*\*/d')
+    _check=$(build_check "$_plan")
+    echo "Build check: $_check"
+    _stamp="- **Repo commit:** ${REPO_COMMIT:-none}${REPO_NOTE:+ ($REPO_NOTE)}
+- **Build check:** $_check"
     _plan=$(printf '%s\n' "$_plan" | STAMP="$_stamp" awk '
         !done && /^- \*\*/ { inhdr = 1 }
         !done && inhdr && !/^- \*\*/ { print ENVIRON["STAMP"]; done = 1 }
