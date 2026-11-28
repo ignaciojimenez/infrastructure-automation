@@ -70,7 +70,9 @@
 
     - name: Remove the retired RSS feed's parser
       ansible.builtin.apt:
-        name: python3-feedparser
+        name:
+          - python3-feedparser
+          - python3-sgmllib3k  # pulled in only by feedparser
         state: absent
       become: true
       when: primary_function | default("") == "media"
