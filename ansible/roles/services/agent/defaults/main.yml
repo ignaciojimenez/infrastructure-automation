@@ -82,10 +82,8 @@ agent_opnsense_api_pubkey_pin: "sha256//eX/oOnHGacY+Z41pCAhi2/cxAREZHgcqW5ODY4yi
 
 # 0600, primary-user-owned. Read by the sweep and fed to curl on stdin, so the
 # secret never appears in argv or the environment.
-# Beside agent.env, never in agent_state_dir (PER-112). OpenCode treats its
-# working directory, /home/choco, as the project, so any file under it is
-# inside the model's reach. Outside it, every path argument is
-# "external_directory", which a headless run auto-rejects (forced 2026-10-12).
+# Beside agent.env, never in agent_state_dir (PER-112): /etc/agent/ is
+# readable by the primary user's group, and not by the model account (PER-122).
 agent_opnsense_api_creds_path: "{{ agent_env_file | dirname }}/opnsense_api.creds"
 
 agent_opnsense_api_timeout: 15
@@ -140,68 +138,56 @@ agent_ssh_backoff_max_seconds: 21600   # 6h
 agent_fleet_wide_threshold: 3
 
 # ============================================================
-# Phase B — OpenCode runtime and Tier 2 investigation
+# Phase B — Claude Code runtime and Tier 2 investigation
 # ============================================================
 
 # Master toggle. Everything below is inert until this is true AND
-# vault_anthropic_api_key exists — the role skips rather than half-installs.
+# vault_agent_claude_token exists — the role skips rather than half-installs.
 enable_agent_investigate: false
 
-# Pinned release. Upgrading is bumping these two together; the checksum comes
-# from the GitHub release API (`gh release view <tag> --json assets`), not from
-# hashing whatever we happened to download.
-opencode_version: "1.18.4"
-opencode_sha256: "bab463c3fb3224d388bb7cfad63f38703df9cf0be2cfd2ce8cb49d886b53a174"
-# glibc build — Debian 13. The -musl asset is for Alpine and will not run here.
-opencode_asset: "opencode-linux-x64.tar.gz"
-opencode_install_dir: "/opt/opencode"
-opencode_bin: "/usr/local/bin/opencode"
+# Claude Code, on Ignacio's subscription (PER-201). The native installer, run as
+# the model account: it installs under that account's $HOME and updates itself
+# there, the workbench's pattern (roles/services/workbench). The token is a
+# `claude setup-token` credential of its own (vault_agent_claude_token), not the
+# workbench's, so each box is revoked on its own.
+agent_claude_install_url: https://claude.ai/install.sh
+agent_claude_channel: stable
 
-# Models are per-agent and provider-qualified ("<provider>/<model>"), so
-# switching provider is a variable change and a redeploy — no code, no
-# re-architecture. See docs/ARCHITECTURE_DECISIONS.md for why cost is not the
-# driver here.
-#
-# Triage is high-volume and zero-blast-radius (it only reports), so it is the
-# right place to trade capability for cost — and the right place to A/B an
-# open-weight model against Haiku on real anomalies.
-agent_monitor_model: "anthropic/claude-haiku-4-5"
+# Claude Code model ids, per mode. A model change is a variable change and a
+# redeploy. See docs/ARCHITECTURE_DECISIONS.md for why cost is not the driver.
+agent_monitor_model: "claude-haiku-4-5"
 # The weekly digest is one-shot and reads a week of context; worth a better model.
-agent_digest_model: "anthropic/claude-sonnet-5"
-# Used by OpenCode for incidental work (session titles). Keep it cheap.
-agent_small_model: "anthropic/claude-haiku-4-5"
+agent_digest_model: "claude-sonnet-5"
 
-agent_provider_timeout_ms: 600000
+# Bounds a runaway loop (--max-turns). An investigation that cannot conclude in
+# this many turns is one a human should look at anyway.
+agent_max_turns: 40
 
-# Bounds a runaway loop. An investigation that cannot conclude in this many
-# steps is one a human should look at anyway.
-agent_max_steps: 40
-
-# Hard wall-clock cap on a single opencode invocation. Observed: a run can
-# finish its reasoning but the process fails to exit; without this cap that
-# hangs investigate.sh indefinitely while it holds the flock, stalling all
-# Tier 2 work. 10 min is well above a normal investigation (~2-5 min).
+# Hard wall-clock cap on a single model run, enforced by the launcher. A run
+# that hangs holds the flock and stalls all Tier 2 work. 10 min is well above a
+# normal investigation (~2-5 min).
 agent_run_timeout_seconds: 600
 
 # Credentials live in a 0600 env file sourced by the scripts — never in a cron
 # argument, where `crontab -l`, `ps`, and cron mail would all leak them.
 agent_env_file: "/etc/agent/agent.env"
 
-# The account OpenCode runs as (PER-122). investigate.sh runs as the primary
-# user, which reads /etc/agent/ by group and has passwordless sudo, so while
-# the model ran there OpenCode's permission config was the only thing between
-# it and every credential on the box. As this account, the filesystem refuses.
+# The account the model runs as (PER-122). investigate.sh runs as the primary
+# user, which reads /etc/agent/ by group and has passwordless sudo, so a model
+# running there would have only its tool permissions between it and every
+# credential on the box. As this account, the filesystem refuses.
 #
 # Its home holds only what a run needs: a copy of the fleet key (the Tier 1
-# sweep keeps its own), the ssh_config for it, and the OpenCode config. That is
-# also what resolves PER-86: the agent role no longer writes into the primary
-# user's ~/.config/opencode, which dotfiles links.
+# sweep keeps its own), the ssh_config for it, and Claude Code itself. Its
+# permission rules and system prompt are root-owned, in agent_lib_dir, and
+# --restricted ignores the settings files in its home.
 #
 # Not "agent": that names the role. It investigates; it does not sweep, file
-# or hold a credential beyond the API key it is handed for one run.
+# or hold a credential beyond the token it is handed for one run.
 agent_model_user: investigator
 agent_model_home: "/home/{{ agent_model_user }}"
 agent_model_ssh_key_path: "{{ agent_model_home }}/.ssh/agent_lxc_ed25519"
+agent_claude_bin: "{{ agent_model_home }}/.local/bin/claude"
 
 # investigate.sh cannot setpriv itself: changing uid needs root. It runs this
 # root-owned launcher through one sudoers rule, and the launcher drops to the
@@ -274,6 +260,9 @@ agent_digest_minute: "17"
 # the root-run filer never executes anything the agent account can rewrite.
 agent_lib_dir: /usr/local/lib/agent
 agent_incident_subjects_py: "{{ agent_lib_dir }}/incident_subjects.py"
+# Root-owned, readable by the model account, writable by nobody it can become.
+agent_claude_settings_file: "{{ agent_lib_dir }}/claude_settings.json"
+agent_claude_prompt_file: "{{ agent_lib_dir }}/investigator_prompt.md"
 
 # ------------------------------------------------------------
 # Linear filer — Tier 1 findings become agent/fleet issues (PER-85 part 1)

@@ -2,7 +2,7 @@
 # Alert -> Tier 2 plan -> hand-off -> agent/fleet issue, end to end on the laptop.
 #
 # The real investigate.sh and the real fleet_linear_sync.sh are rendered and
-# run in sequence, against stubbed Slack and opencode and the fake Linear. No
+# run in sequence, against stubbed Slack and claude and the fake Linear. No
 # network, no token, no spend.
 #
 #   tests/unit/alert_handoff_test.sh
@@ -52,7 +52,12 @@ python3 "$REPO_ROOT/tests/lib/render_j2.py" \
     agent_incident_max_age_days=7 \
     agent_daily_spend_cap_usd=5.00 \
     agent_fleet_hosts=cobra:linux,hifipi:linux,workbench-lxc:linux \
-    agent_model_run="$WORK/bin/opencode" || exit 1
+    agent_monitor_model=claude-test-monitor \
+    agent_digest_model=claude-test-digest \
+    agent_max_turns=40 \
+    agent_claude_settings_file=/test/claude_settings.json \
+    agent_claude_prompt_file=/test/investigator_prompt.md \
+    agent_model_run="$WORK/bin/claude" || exit 1
 
 printf 'Authorization: lin_api_UNITTEST\n' > "$WORK/auth.header"
 python3 "$REPO_ROOT/tests/lib/render_j2.py" \
@@ -79,7 +84,7 @@ python3 "$REPO_ROOT/tests/lib/render_j2.py" \
 
 # ------------------------------------------------------------------
 # Stubs. curl serves both the Slack history poll (investigate.sh) and Linear
-# and GitHub (the filer, through the shared fake). opencode returns whatever
+# and GitHub (the filer, through the shared fake). claude returns whatever
 # plan $PLAN_FILE holds, so each case picks its verdict.
 # ------------------------------------------------------------------
 printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/flock"
@@ -89,19 +94,20 @@ cat > "$WORK/bin/curl" <<STUB
 case "\$*" in *conversations.history*) cat "\$SLACK_FIXTURE"; exit 0 ;; esac
 exec python3 "$WORK/bin/fake_linear_curl" "\$@"
 STUB
-cat > "$WORK/bin/opencode" <<'STUB'
+cat > "$WORK/bin/claude" <<'STUB'
 #!/bin/sh
 echo run >> "$CALLS"
+cat > /dev/null
 python3 -c '
 import json, sys
 plan = open(sys.argv[1]).read()
 text = "===PLAN===\n" + plan + "\n===SUMMARY===\nstub summary\n"
-print(json.dumps({"type": "text", "part": {"messageID": "m1", "text": text}}))
-print(json.dumps({"type": "step_finish", "part": {"cost": 0.25}}))
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
+                  "result": text, "total_cost_usd": 0.25}))
 ' "$PLAN_FILE"
 STUB
 chmod +x "$WORK"/bin/*
-printf 'ANTHROPIC_API_KEY=test\nSLACK_READ_TOKEN=test\n' > "$WORK/agent.env"
+printf 'CLAUDE_CODE_OAUTH_TOKEN=test\nSLACK_READ_TOKEN=test\n' > "$WORK/agent.env"
 
 SLACK_FIXTURE="$WORK/slack.json"
 PLAN_FILE="$WORK/plan.md"

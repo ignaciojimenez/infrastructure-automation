@@ -18,11 +18,11 @@ of the always-on box stays at read-only:
 | Tier | What | Credential | Cost |
 |---|---|---|---|
 | **1 — Monitor** | Hourly shell sweep of all 7 hosts | container key → `read_agent` (read-only) | free |
-| **2 — Investigate** | On anomaly / Slack alert / weekly: correlate, explain, write a plan | same read-only key + a spend-capped `ANTHROPIC_API_KEY` | ~$2/mo (see Cost) |
+| **2 — Investigate** | On anomaly / Slack alert / weekly: correlate, explain, write a plan | same read-only key + a `claude setup-token` credential on Ignacio's subscription | $0 marginal; subscription quota (see Cost) |
 | **3 — Operate** | Execute a reviewed plan, step-by-step, with per-command approval | *separate* passphrase-protected admin key, only while a human is present | — |
 
 **Tier 3 is not built** (Phase C). Tiers 1 and 2 are live. The agent never writes to any host;
-that is structural (its account is read-only and OpenCode denies `edit`/`write`).
+that is structural (its account is read-only, and the model's only tool is a shell allowed little more than `ssh <host>-agent`).
 
 ---
 
@@ -160,53 +160,73 @@ this"* when the agent lacks access, with specific next steps, instead of a guess
 
 ## Cost
 
-- **Healthy fleet ≈ the weekly digest only, ~$2/month.** Tier 1 and the anomaly/Slack triggers
-  are free when nothing is wrong.
-- **Each genuinely-new problem: ~$0.20–0.45, once per (host, subject)** (Sonnet 5), however many
-  checks, reminders and sweeps report it. Measured: the 2026-09-13 raspotify outage cost 6 runs /
-  $1.57 under the old text-keyed dedup; replayed against the incident dedup it is 2 runs / $0.61
-  (one for hifipi.raspotify, one for vinylstreamer.reachability joining later). The price of the
-  finer key: one fault that two checks describe without a shared unit name costs a second run.
-- **Daily cap** `agent_daily_spend_cap_usd` ($2.00): past it, anomaly and Slack investigations
-  pause until 00:00 UTC (the digest still runs) with one throttled `#home-alerts` warning. It is a
-  backstop and undercounts: timed-out runs are recorded as $0.
-- Per-run cost is logged (`run cost: $…`), posted in each Slack summary, and summed per UTC day in
-  `~/.agent/spend/<date>`.
-- The `ANTHROPIC_API_KEY` lives in its own Console workspace with a **spend limit** — this box
-  can never consume the main budget and is revocable in one click.
+**Runtime: Claude Code, on Ignacio's subscription** (PER-201, 2026-11-28; OpenCode on a
+spend-capped API key before that). Marginal cost is **$0**: runs draw on the same
+5-hour and 7-day quota as his own Claude sessions. Overage is off on the account, so a
+spent quota makes runs fail, not bill; the failure alert quotes the reason.
+
+- **What a run "costs".** Claude Code still reports `total_cost_usd`, what the run would
+  have cost at API prices (forced: $0.02 for a one-word reply). That number is the quota
+  proxy everything below counts. Historical API-key figures, same units: healthy fleet ≈
+  the weekly digest, ~$2/month; each genuinely new problem ~$0.20–0.45, once per (host,
+  subject) (Sonnet 5). The 2026-09-13 raspotify outage replayed against the incident
+  dedup: 2 runs / $0.61.
+- **Daily cap** `agent_daily_spend_cap_usd` ($2.00, in those notional dollars): past it,
+  anomaly and Slack investigations pause until 00:00 UTC (the digest still runs) with one
+  throttled `#home-alerts` warning. It now protects his quota rather than a bill. A run
+  that ends badly (max turns, a refused request) records what it used; only a timed-out
+  run is recorded as $0.
+- Per-run cost is logged (`run cost: $…`), posted in each Slack summary, and summed per UTC
+  day in `~/.agent/spend/<date>`.
+- **Revoking the token**: it is the box's own (`vault_agent_claude_token`, not the
+  workbench's), so revoking it touches nothing else. ⚠️ How to revoke a setup-token is not
+  verified here: start from claude.ai's Claude Code settings, then remove it from the vault
+  and redeploy.
 
 Tuning levers if you want it cheaper: raise `agent_incident_quiet_hours` or
-`agent_incident_max_age_days`, lower `agent_daily_spend_cap_usd`, lower the model, or drop effort. The model is a per-agent variable (`agent_monitor_model` in `group_vars/agent.yml`).
+`agent_incident_max_age_days`, lower `agent_daily_spend_cap_usd`, or lower the model (`agent_monitor_model` / `agent_digest_model` in `group_vars/agent.yml`, Claude Code model ids).
 
 ---
 
 ## Security model
 
 - **The model runs as its own account, so the filesystem is the boundary** (PER-122).
-  `investigate.sh` runs as `choco` and hands each OpenCode run to `investigator` through a
+  `investigate.sh` runs as `choco` and hands each Claude Code run to `investigator` through a
   root-owned launcher (`sudo -n /usr/local/lib/agent/run_model.sh`, which drops privileges with
   `setpriv --no-new-privs`). `investigator` has no sudo and owns only a copy of the read-only
-  fleet key, its ssh_config and the OpenCode config. The Anthropic key arrives in its
-  environment through sudoers `env_keep`, never argv: the model can read that one key, because
-  OpenCode needs it. Forced 2026-11-27 with **every OpenCode permission set to `allow`**: bash
-  `cat /etc/agent/agent.env` → `Permission denied`, `ls /etc/agent/` → `Permission denied`,
-  `choco`'s findings → `Permission denied`, `sudo` → refused (no_new_privs), OpenCode's `read`
-  tool → `PermissionDenied`. A control (`cat /etc/hostname`) ran in the same session. The OpenCode
-  permissions below are now the second layer.
-- **Read-only on the fleet.** The key logs in as `read_agent`, which has only read-only sudo, and
-  OpenCode denies every tool except `bash` (a top-level `"*": "deny"`; its built-in default
-  allows `read`, `grep`, `glob` and the rest), and restricts `bash` to `ssh *-agent *` plus a few
-  local reads, with ssh options denied before or right after the host. The bash glob is a coarse filter, not the boundary — the real constraint is the
+  fleet key, its ssh_config and Claude Code itself. The token arrives in its environment through
+  sudoers `env_keep`, never argv, and the prompt on stdin: the model can read that one token,
+  because Claude Code needs it. Forced under OpenCode 2026-11-27 with every permission set to
+  `allow`: `cat /etc/agent/agent.env`, `ls /etc/agent/` and `choco`'s findings → `Permission
+  denied`, `sudo` → refused (no_new_privs), with a control in the same session. Re-forced
+  against Claude Code for PER-201: see the PER-201 entry in `docs/archive/DONE.md`.
+- **What the token reaches** (PER-201 Gate 1, forced 2026-11-28 on this box, as
+  `investigator`, with only the token in the environment and no `--strict-mcp-config`): no
+  claude.ai connectors (`mcp_servers: []`, no `mcp__*` tool, `claude mcp list` empty), and
+  Claude Code cannot reach routines with it (`RemoteTrigger list` → `Unable to get organization
+  UUID`). `claude auth status` reports `authMethod: oauth_token`. **Residual:** a leaked token
+  spends Ignacio's subscription quota, which can lock him out of his own sessions until a
+  window resets, until it is revoked (see Cost). Not forced: a hand-built HTTP call to the
+  routines API with the token.
+- **The rules and the prompt are root's.** The permission rules (`claude_settings.json`) and the
+  whole system prompt (`investigator_prompt.md`) live in `/usr/local/lib/agent/`, root-owned;
+  `--restricted` ignores every settings file in `investigator`'s home, and
+  `--strict-mcp-config` with an empty config loads no MCP server. ⚠️ Claude Code itself lives
+  in that home and updates itself there, so a compromised run could rewrite the binary a later
+  run executes (as `investigator`, with nothing it does not already have).
+- **Read-only on the fleet.** The key logs in as `read_agent`, which has only read-only sudo.
+  The model's only tool is `Bash` (`--tools Bash`), allowed `ssh *-agent *` plus a few local
+  reads, with ssh options denied before or right after the host; anything not allowed is refused
+  (`--permission-mode dontAsk`). Claude Code checks deny before allow wherever a rule is
+  declared, and each part of a piped or chained command separately. The bash glob is a coarse filter, not the boundary — the real constraint is the
   **key**: `from=10.30.40.203` pinned, read-only account, revocable fleet-wide in one Ansible run.
-- **Permissions fail closed.** Headless, a denied action auto-rejects (there is no `--auto`);
-  verified live.
+- **Permissions fail closed.** `--permission-prompts none`: anything that would prompt is
+  refused, because nobody is there to answer.
 - **The agent never handles secrets.** The Slack read token and HA monitor token stay in trusted
   scripts and host-side helpers; the agent is only ever handed alert text, and reads HA state
   through a GET-only `ha_state` helper. Every credential on the box (`agent.env`, the OPNsense
   and healthchecks API credentials) lives in `/etc/agent/`, readable by `choco` and not by
-  `investigator` (above). The Linear key is root's. The OpenCode layer, forced 2026-10-12
-  (PER-112): no `read` tool, no path outside the project directory (`external_directory`
-  auto-rejects headless), no `ssh -F <file> …`.
+  `investigator` (above). The Linear key is root's.
 - **Residual: `/proc` is not mounted `hidepid`**, so `investigator` can read other accounts'
   command lines, which include the Slack webhooks in the wrappers' cron jobs (TODO 5).
 - **Scoped-read helpers** (`agent_read`, `ha_state`) are root-owned, name-validated (traversal-
@@ -249,7 +269,8 @@ ansible-playbook ansible/playbooks/services.yml --limit agent-lxc --tags agent
 `agent_incident_max_age_days`, `agent_daily_spend_cap_usd`, `agent_slack_max_per_run`, the cron
 minutes, `agent_disk_threshold`.
 
-**Enable/disable Tier 2:** `enable_agent_investigate` (needs `vault_anthropic_api_key`). Slack
+**Enable/disable Tier 2:** `enable_agent_investigate` (needs `vault_agent_claude_token`, a
+`claude setup-token` credential for this box alone). Slack
 watch additionally needs `vault_slack_read_token`; without it the cron isn't even created.
 
 **Trigger on demand** (e.g. from your phone over the VPN): `ssh agent-lxc "~/.scripts/investigate.sh --digest"`.
@@ -267,8 +288,11 @@ watermark.
   under `/home/choco` (secrets, `.ssh`, tokens) stays invisible by design.
 - **`read_agent` on OPNsense is fragile** — firmware upgrades wipe the account; recovery is
   `agent_access.yml --limit opnsense`. See ARCHITECTURE_DECISIONS § Agent Access.
-- **OpenCode occasionally doesn't exit** after finishing; the `timeout` wrapper handles it, but a
-  hung run shows as a `timeout` failure alert.
+- **A run that hangs** is killed by the launcher's `timeout` and shows as a `timeout` failure
+  alert (OpenCode did this occasionally; not yet seen under Claude Code).
+- **It shares Ignacio's subscription quota.** A day of heavy interactive use can leave Tier 2
+  runs failing with a usage-limit reason until the window resets; that is by design, not a
+  fault.
 - **Do not run investigations concurrently by hand** — the box is 1-CPU/2GB and will thrash; the
   `flock` protects the crons, but a manual parallel run bypasses nothing if you launch two.
 - **Rebuild-from-scratch is not "vault-password-only", by decision** — a rebuild mints a new

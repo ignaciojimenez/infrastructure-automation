@@ -3,7 +3,7 @@
 # and a DIFFERENT fault on the same host is still investigated.
 #
 # Runs on the laptop — no container, no Slack, no network, no spend. The real
-# investigate.sh is rendered and driven against stubbed Slack and opencode.
+# investigate.sh is rendered and driven against stubbed Slack and claude.
 #
 #   tests/unit/incident_dedup_test.sh
 #   TEMPLATE=<other investigate.sh.j2> tests/unit/incident_dedup_test.sh   # control
@@ -43,7 +43,7 @@ AGENT_DIR="$WORK/agent"
 INCIDENTS="$AGENT_DIR/incidents"
 ANOMALY="$AGENT_DIR/last_anomaly.json"
 MARKER="$AGENT_DIR/.last_investigated"
-CALLS="$WORK/opencode_calls"
+CALLS="$WORK/model_calls"
 PROMPTS="$WORK/prompts"
 SLACK_FIXTURE="$WORK/slack.json"
 COST_FILE="$WORK/cost"
@@ -64,12 +64,17 @@ python3 "$REPO_ROOT/tests/lib/render_j2.py" "$TEMPLATE" "$WORK/investigate.sh" \
     agent_incident_max_age_days=7 \
     agent_daily_spend_cap_usd=2.00 \
     agent_fleet_hosts=cobra:linux,dockassist:linux,hifipi:linux,vinylstreamer:linux,unifi:linux,cwwk:proxmox,opnsense:opnsense \
-    agent_model_run="$WORK/bin/opencode" || exit 1
+    agent_monitor_model=claude-test-monitor \
+    agent_digest_model=claude-test-digest \
+    agent_max_turns=40 \
+    agent_claude_settings_file=/test/claude_settings.json \
+    agent_claude_prompt_file=/test/investigator_prompt.md \
+    agent_model_run="$WORK/bin/claude" || exit 1
 
 # ------------------------------------------------------------------
 # Stubs. flock: macOS does not ship it and it is not under test.
 # curl answers the history poll from a fixture; webhooks are unset, so no
-# post ever reaches it. opencode records each call and bills what COST_FILE
+# post ever reaches it. claude records each call and bills what COST_FILE
 # says, so the ledger can be checked against real numbers.
 # ------------------------------------------------------------------
 printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/flock"
@@ -78,19 +83,17 @@ cat > "$WORK/bin/curl" <<'STUB'
 case "$*" in *conversations.history*) cat "$SLACK_FIXTURE" ;; esac
 exit 0
 STUB
-cat > "$WORK/bin/opencode" <<'STUB'
+cat > "$WORK/bin/claude" <<'STUB'
 #!/bin/sh
-for a in "$@"; do last="$a"; done
 cost=$(cat "$COST_FILE" 2>/dev/null || echo 0.25)
 echo "$cost" >> "$CALLS"
 n=$(wc -l < "$CALLS" | tr -d ' ')
-printf '%s' "$last" > "$PROMPTS/$n.txt"
+cat > "$PROMPTS/$n.txt"
 [ -f "$FAIL_FILE" ] && { echo "stub failure" >&2; exit 1; }
-printf '%s\n' '{"type":"text","part":{"messageID":"m1","text":"===PLAN===\n# stub plan\n===SUMMARY===\nstub summary\n"}}'
-printf '{"type":"step_finish","part":{"cost":%s}}\n' "$cost"
+printf '{"type":"result","subtype":"success","is_error":false,"result":"===PLAN===\\n# stub plan\\n===SUMMARY===\\nstub summary\\n","total_cost_usd":%s}\n' "$cost"
 STUB
 chmod +x "$WORK"/bin/*
-printf 'ANTHROPIC_API_KEY=test\nSLACK_READ_TOKEN=test\n' > "$WORK/agent.env"
+printf 'CLAUDE_CODE_OAUTH_TOKEN=test\nSLACK_READ_TOKEN=test\n' > "$WORK/agent.env"
 
 export SLACK_FIXTURE CALLS PROMPTS COST_FILE FAIL_FILE
 PATH="$WORK/bin:$PATH"

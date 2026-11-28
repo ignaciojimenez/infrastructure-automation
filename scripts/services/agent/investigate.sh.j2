@@ -18,8 +18,9 @@
 # agent only ever investigates hosts over read-only SSH; its permission
 # allowlist never needs to reach slack.com.
 #
-# Never passes --auto to opencode: headless, --auto turns every "ask" into
-# "allow". The config denies rather than asks, so no such flag is needed.
+# The model is Claude Code (PER-201), run with --permission-mode dontAsk and
+# --permission-prompts none: anything its permission rules do not allow is
+# refused, because nobody is there to answer a prompt.
 
 set -u
 
@@ -31,11 +32,18 @@ BACKOFF_DIR="$AGENT_DIR/ssh_backoff"
 MARKER="$AGENT_DIR/.last_investigated"
 FAIL_MARKER="$AGENT_DIR/.last_failure_alert"
 FAIL_COOLDOWN_SECONDS={{ agent_failure_alert_cooldown_seconds }}
-# OpenCode never runs as this account (PER-122): each run is handed to the
+# The model never runs as this account (PER-122): each run is handed to the
 # model account through a root-owned launcher, which also enforces the time
 # limit. A command prefix, split on purpose where it is used.
 MODEL_RUN="{{ agent_model_run }}"
-MONITOR_AGENT="infra-monitor"
+MONITOR_MODEL="{{ agent_monitor_model }}"
+DIGEST_MODEL="{{ agent_digest_model }}"
+# The model for the next run_agent; the digest switches it.
+RUN_MODEL_ID="$MONITOR_MODEL"
+MAX_TURNS={{ agent_max_turns }}
+# Root-owned: the permission rules and the whole system prompt.
+CLAUDE_SETTINGS="{{ agent_claude_settings_file }}"
+CLAUDE_PROMPT="{{ agent_claude_prompt_file }}"
 
 # Slack watch
 SLACK_CHANNEL="{{ agent_slack_channel }}"
@@ -61,10 +69,10 @@ ts_is_positive() {
     awk -v v="${1:-}" 'BEGIN { exit !(v + 0 > 0) }'
 }
 
-# One opencode run fans SSH out to the whole fleet and leaves a short-lived
-# server; two or three at once saturate this 1-CPU / 2GB box (learned the hard
-# way). The lock makes any second caller a clean no-op — anomaly, slack, and
-# digest modes all share it, so they serialize rather than pile up.
+# One model run fans SSH out to the whole fleet; two or three at once saturate
+# this 1-CPU / 2GB box (learned the hard way). The lock makes any second caller
+# a clean no-op — anomaly, slack, and digest modes all share it, so they
+# serialize rather than pile up.
 LOCK="$AGENT_DIR/.investigate.lock"
 mkdir -p "$AGENT_DIR" "$INCIDENT_DIR" "$SPEND_DIR" "$HANDOFF_DIR"
 
@@ -72,7 +80,8 @@ mkdir -p "$AGENT_DIR" "$INCIDENT_DIR" "$SPEND_DIR" "$HANDOFF_DIR"
 # must run in THIS shell — it sets AGENT_RC/AGENT_COST that the callers read
 # afterwards, and the right-hand side of a pipeline is a subshell.
 PROMPT_FILE="$AGENT_DIR/.prompt.$$"
-trap 'rm -f "$PROMPT_FILE"' EXIT INT TERM
+MODEL_ERR="$AGENT_DIR/.model_err.$$"
+trap 'rm -f "$PROMPT_FILE" "$MODEL_ERR"' EXIT INT TERM
 
 exec 9>"$LOCK"
 if ! flock -n 9; then
@@ -87,12 +96,11 @@ fi
 # shellcheck disable=SC1090
 . "$ENV_FILE"
 
-if [ -z "${ANTHROPIC_API_KEY:-}" ]; then
-    echo "FATAL: ANTHROPIC_API_KEY unset in $ENV_FILE" >&2
+if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+    echo "FATAL: CLAUDE_CODE_OAUTH_TOKEN unset in $ENV_FILE" >&2
     exit 1
 fi
-export ANTHROPIC_API_KEY
-[ -n "${FIREWORKS_API_KEY:-}" ] && export FIREWORKS_API_KEY
+export CLAUDE_CODE_OAUTH_TOKEN
 
 mkdir -p "$PLANS_DIR"
 
@@ -359,66 +367,77 @@ over_spend_cap() {
     return 0
 }
 
-# run_agent — prompt on stdin. Uses --format json (text mode dumps the whole
-# ANSI-wrapped session); keeps only the final assistant message and sums cost.
-# Sets AGENT_OUTPUT, AGENT_RC, AGENT_COST.
+# run_agent — prompt on stdin, model RUN_MODEL_ID. Claude Code's
+# --output-format json is one result object: the final text in .result, the
+# run's cost in .total_cost_usd, how it ended in .subtype. Sets AGENT_OUTPUT,
+# AGENT_RC, AGENT_COST.
+#
+# On the subscription total_cost_usd is what the run would have cost at API
+# prices, not money spent: it is the quota proxy the daily cap counts. A run
+# that ends badly (max turns, a refused or rate-limited request) still reports
+# what it used, and that is recorded too.
 run_agent() {
-    _prompt=$(cat)
     # The launcher puts a hard timeout on the run and kills whatever it leaves
-    # behind. Without it, a run that hangs (observed: opencode occasionally
-    # finishes its work but the process does not exit) would block this script
-    # forever, and since we hold the flock, that stalls ALL future Tier 2 work.
-    # The keys reach it through sudo's env_keep, never argv. MODEL_RUN is a
-    # command prefix, so it is left unquoted.
+    # behind; holding the flock, a hung run would stall all Tier 2 work. The
+    # token reaches it through sudo's env_keep, never argv; the prompt through
+    # stdin. MODEL_RUN is a command prefix, so it is left unquoted.
+    #
+    # --restricted: user and project settings files ignored, so nothing in the
+    # model account's home can change these rules. --tools Bash: the only
+    # tool. --strict-mcp-config with an empty config: no MCP server at all.
     # shellcheck disable=SC2086
-    _raw=$($MODEL_RUN run --agent "$MONITOR_AGENT" --format json "$_prompt" 2>&1)
+    _raw=$($MODEL_RUN -p --output-format json --no-session-persistence \
+        --restricted --tools Bash \
+        --strict-mcp-config --mcp-config '{"mcpServers":{}}' \
+        --settings "$CLAUDE_SETTINGS" --system-prompt-file "$CLAUDE_PROMPT" \
+        --permission-mode dontAsk --permission-prompts none \
+        --max-turns "$MAX_TURNS" --model "$RUN_MODEL_ID" 2> "$MODEL_ERR")
     AGENT_RC=$?
     if [ "$AGENT_RC" -eq 124 ]; then
-        AGENT_OUTPUT="opencode timed out after {{ agent_run_timeout_seconds }}s and was killed"
+        AGENT_OUTPUT="the model run timed out after {{ agent_run_timeout_seconds }}s and was killed"
         AGENT_COST="0"; return
     fi
-    if [ "$AGENT_RC" -ne 0 ]; then
-        AGENT_OUTPUT="$_raw"; AGENT_COST="0"; return
+    # Line 1: how it ended; 2: cost; 3: permission denials; 4: turns; then
+    # the text.
+    _parsed=$(printf '%s' "$_raw" | python3 -c '
+import json, sys
+try:
+    r = json.loads(sys.stdin.read())
+except ValueError:
+    sys.exit(1)
+if not isinstance(r, dict):
+    sys.exit(1)
+sub = r.get("subtype") or "unknown"
+if r.get("is_error") and sub == "success":
+    sub = "error"
+print(sub)
+print("%.4f" % float(r.get("total_cost_usd") or 0))
+print(len(r.get("permission_denials") or []))
+print(r.get("num_turns") or 0)
+sys.stdout.write(r.get("result") or "")
+' 2>/dev/null)
+    if [ -z "$_parsed" ]; then
+        [ "$AGENT_RC" -eq 0 ] && AGENT_RC=1
+        AGENT_OUTPUT="no result JSON from claude (exit $AGENT_RC). stderr: $(head -c 300 "$MODEL_ERR" 2>/dev/null) stdout: $(printf '%s' "$_raw" | head -c 300)"
+        AGENT_COST="0"; return
     fi
-    AGENT_OUTPUT=$(printf '%s' "$_raw" | python3 -c '
-import json, sys
-msgs, order = {}, []
-for line in sys.stdin:
-    line = line.strip()
-    if not line:
-        continue
-    try:
-        ev = json.loads(line)
-    except ValueError:
-        continue
-    if ev.get("type") == "text":
-        p = ev.get("part", {})
-        mid = p.get("messageID")
-        if mid not in msgs:
-            msgs[mid] = []; order.append(mid)
-        msgs[mid].append(p.get("text", ""))
-print("".join(msgs[order[-1]]) if order else "")
-' 2>/dev/null)
-    AGENT_COST=$(printf '%s' "$_raw" | python3 -c '
-import json, sys
-t = 0.0
-for line in sys.stdin:
-    line = line.strip()
-    if not line:
-        continue
-    try:
-        ev = json.loads(line)
-    except ValueError:
-        continue
-    if ev.get("type") == "step_finish":
-        t += ev.get("part", {}).get("cost", 0) or 0
-print(f"{t:.4f}")
-' 2>/dev/null)
+    _how=$(printf '%s\n' "$_parsed" | sed -n 1p)
+    AGENT_COST=$(printf '%s\n' "$_parsed" | sed -n 2p)
+    _denials=$(printf '%s\n' "$_parsed" | sed -n 3p)
+    _turns=$(printf '%s\n' "$_parsed" | sed -n 4p)
+    AGENT_OUTPUT=$(printf '%s\n' "$_parsed" | sed '1,4d')
     [ -z "$AGENT_COST" ] && AGENT_COST="0"
+    echo "model run: $RUN_MODEL_ID, $_how, ${_turns:-?} of $MAX_TURNS turns"
+    [ "${_denials:-0}" -gt 0 ] 2>/dev/null &&
+        echo "permission denials this run: $_denials (refused tool calls; not a failure)"
+    if [ "$_how" != success ]; then
+        [ "$AGENT_RC" -eq 0 ] && AGENT_RC=1
+        AGENT_OUTPUT="claude ended with $_how: $(printf '%s' "$AGENT_OUTPUT" | head -c 300)"
+        return
+    fi
     if [ -z "$(printf '%s' "$AGENT_OUTPUT" | tr -d '[:space:]')" ]; then
         AGENT_RC=1
-        AGENT_OUTPUT="agent exited 0 but produced no text. Raw head:
-$(printf '%s' "$_raw" | head -c 500)"
+        AGENT_OUTPUT="claude ended with success but produced no text"
     fi
 }
 
@@ -439,7 +458,9 @@ run_and_report() {
     spend_add "$AGENT_COST"
     if [ "$AGENT_RC" -ne 0 ]; then
         echo "run failed (rc=$AGENT_RC): $AGENT_OUTPUT" >&2
-        alert_failure_throttled ":warning: ${_header} failed on agent-lxc (rc=$AGENT_RC). See ~/.logs/investigate.log"
+        # The first line says why: a timeout, max turns, or a spent
+        # subscription quota read very differently from a phone.
+        alert_failure_throttled ":warning: ${_header} failed on agent-lxc (rc=$AGENT_RC): $(printf '%s' "$AGENT_OUTPUT" | head -1 | cut -c1-200). See ~/.logs/investigate.log"
         return "$AGENT_RC"
     fi
 
@@ -495,7 +516,7 @@ $_note"
 #
 # Fails toward NOT filing. A plan with no verdict, another verdict, or keys
 # this run did not investigate hands nothing off, and says so in the log. One
-# key per root cause is the contract (infra-monitor.md), so one fault is built
+# key per root cause is the contract (investigator_prompt.md), so one fault is built
 # once even when it paged in several voices.
 # ============================================================
 
@@ -554,6 +575,7 @@ short, severity-first "what to watch this week" for a human skimming it in
 #home-logging. If the fleet is simply healthy, say so in one line rather than
 padding it.
 PROMPT
+    RUN_MODEL_ID="$DIGEST_MODEL"
     run_and_report "${AGENT_SLACK_LOGGING:-}" ":bar_chart: *Weekly fleet digest*" < "$PROMPT_FILE"
     exit "$AGENT_RC"
 fi

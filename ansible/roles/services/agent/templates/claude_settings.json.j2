@@ -1,0 +1,51 @@
+{#
+  Managed by Ansible — do not edit manually.
+
+  The Tier 2 model's permission rules (PER-201, ported from OpenCode's). Passed
+  as --settings, root-owned in agent_lib_dir; --restricted makes Claude Code
+  ignore every settings file in the model account's home, so the model cannot
+  loosen these for a later run.
+
+  How Claude Code reads them (code.claude.com/docs/en/permissions, checked
+  2026-11-28), which is NOT how OpenCode did:
+
+  1. Deny, then ask, then allow; the first match in that order wins, wherever
+     a rule is declared. OpenCode was last-match-wins, so its catch-all deny
+     came first. Here no catch-all is needed: --permission-mode dontAsk
+     refuses anything no allow rule covers, and --tools Bash removes every
+     other tool.
+  2. A `*` matches any text, spaces included, anywhere in the rule.
+  3. Each part of a compound command (&&, ||, ;, |, newlines) must be allowed
+     on its own, and a deny matches any part. `ssh h-agent cmd | grep x`
+     therefore needs grep allowed locally and is refused; quoting the pipe
+     into the remote command is what works (the system prompt says so).
+
+  "ssh -*" and "ssh <host>-agent -*" (one per fleet host) are denied. ssh
+  parses options before AND right after the host, and -F, -i or -E make it
+  read a local file of the model's choosing. No real remote command starts
+  with "-". The host is spelled out because "ssh *-agent -*" would also match
+  a legitimate "... qemu-guest-agent --no-pager".
+
+  The cat/ls allows on {{ agent_state_dir }} match paths the model account
+  cannot open (PER-122); kept as they were, so loosening still takes a change.
+
+  The docs say it plainly: argument patterns are "fragile" and not a security
+  boundary. They are the second layer. The first is the filesystem (the model
+  account owns no credential) and the key (pinned to 10.30.40.203, mapped to
+  a read-only account, revocable fleet-wide in one run).
+#}
+{
+  "permissions": {
+    "allow": [
+      "Bash(ssh *-agent *)",
+      "Bash(cat {{ agent_state_dir }}/*)",
+      "Bash(ls {{ agent_state_dir }}*)",
+      "Bash(date*)"
+    ],
+    "deny": [
+      "Bash(ssh -*)"{% for h in agent_fleet_hosts %},
+      "Bash(ssh {{ h.name }}-agent -*)"{% endfor %}
+
+    ]
+  }
+}

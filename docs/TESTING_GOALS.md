@@ -61,7 +61,7 @@ deliberate safety decision, not an oversight.**
 | Blocker | Where |
 |---|---|
 | `read_agent` may run `pct list`/`status`/`config` and **nothing else** — no `create`, `destroy` or `exec` | `roles/agent_access/templates/sudoers_debian.j2` |
-| OpenCode denies `edit`/`write`; `bash` is restricted to `ssh *-agent *` | agent role config; `docs/AGENT_LXC.md` — *"The agent never writes to any host; that is structural."* |
+| The model's only tool is `Bash`, allowed `ssh *-agent *` and little else (`claude_settings.json.j2`) | agent role config; `docs/AGENT_LXC.md` — *"The agent never writes to any host; that is structural."* |
 | **The vault password is macOS Keychain.** `bin/vault_pass.sh` is `security find-generic-password`, a command that does not exist on Linux — so no vault-touching playbook can run on agent-lxc at all | `bin/vault_pass.sh` |
 | No repo clone on the container | — |
 

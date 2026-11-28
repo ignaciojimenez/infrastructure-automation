@@ -82,14 +82,19 @@ python3 "$REPO_ROOT/tests/lib/render_j2.py" "$INVESTIGATE_TMPL" "$WORK/investiga
     agent_incident_max_age_days=7 \
     agent_daily_spend_cap_usd=0 \
     agent_fleet_hosts=cobra:linux,opnsense:linux \
-    agent_model_run="$WORK/bin/opencode" || exit 1
+    agent_monitor_model=claude-test-monitor \
+    agent_digest_model=claude-test-digest \
+    agent_max_turns=40 \
+    agent_claude_settings_file=/test/claude_settings.json \
+    agent_claude_prompt_file=/test/investigator_prompt.md \
+    agent_model_run="$WORK/bin/claude" || exit 1
 
 # ------------------------------------------------------------------
 # Stubs.
 #
 # `ssh` is the unit under test's only contact with the world. `flock` is
 # stubbed because macOS does not ship it and it is not what this file is
-# testing; stubbing it unconditionally also keeps the run identical on Linux. `opencode` records the prompt it was handed and returns a minimal
+# testing; stubbing it unconditionally also keeps the run identical on Linux. `claude` records the prompt it was handed and returns a minimal
 # well-formed response — whether it was called AT ALL is the assertion.
 # ------------------------------------------------------------------
 cat > "$WORK/bin/ssh" <<'STUB'
@@ -120,19 +125,17 @@ STUB
 printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/getent"
 printf '#!/bin/sh\nshift $#\nexit 0\n' > "$WORK/bin/flock"
 
-cat > "$WORK/bin/opencode" <<'STUB'
+cat > "$WORK/bin/claude" <<'STUB'
 #!/bin/sh
-for a in "$@"; do last="$a"; done
-printf '%s' "$last" > "$PROMPT_RECORD"
+cat > "$PROMPT_RECORD"
 # printf, not echo: `echo` expands the \n on some shells, which puts real
-# newlines inside a JSON string and makes the event unparseable — the agent
+# newlines inside a JSON string and makes the result unparseable — the agent
 # then looks like it produced nothing and the whole run reports failure.
-printf '%s\n' '{"type":"text","part":{"messageID":"m1","text":"===PLAN===\n# stub plan\n===SUMMARY===\nstub summary\n"}}'
-printf '%s\n' '{"type":"step_finish","part":{"cost":0}}'
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"===PLAN===\n# stub plan\n===SUMMARY===\nstub summary\n","total_cost_usd":0}'
 STUB
 
 chmod +x "$WORK"/bin/*
-printf 'ANTHROPIC_API_KEY=test\n' > "$WORK/agent.env"
+printf 'CLAUDE_CODE_OAUTH_TOKEN=test\n' > "$WORK/agent.env"
 
 export STUB_DIR CALLS PROMPT_RECORD
 PATH="$WORK/bin:$PATH"
