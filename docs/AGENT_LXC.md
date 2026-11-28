@@ -219,7 +219,9 @@ Tuning levers if you want it cheaper: raise `agent_incident_quiet_hours` or
   The model's only tool is `Bash` (`--tools Bash`), allowed `ssh *-agent *` plus a few local
   reads, with ssh options denied before or right after the host; anything not allowed is refused
   (`--permission-mode dontAsk`). Claude Code checks deny before allow wherever a rule is
-  declared, and each part of a piped or chained command separately. The bash glob is a coarse filter, not the boundary — the real constraint is the
+  declared, and each part of a piped or chained command separately. Claude Code also passes
+  some read-only commands with no rule (forced: `ssh cwwk-agent hostname | wc -c` ran,
+  `cat /etc/hostname` did not); they run as `investigator`, so the filesystem still bounds them. The bash glob is a coarse filter, not the boundary — the real constraint is the
   **key**: `from=10.30.40.203` pinned, read-only account, revocable fleet-wide in one Ansible run.
 - **Permissions fail closed.** `--permission-prompts none`: anything that would prompt is
   refused, because nobody is there to answer.

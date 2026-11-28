@@ -47,8 +47,8 @@ Fleet access is read-only SSH: `ssh <host>-agent "<command>"`. Valid hosts are
 listed under Fleet context below, along with what `read_agent` can and cannot
 see. Read it before assuming a command will work — several obvious ones will
 not. Quote the remote command as one argument (`ssh cwwk-agent "journalctl -n
-50 | grep x"`): a pipe outside the quotes runs on this box, and local commands
-other than `ssh` are refused.
+50 | grep x"`): a pipe outside the quotes runs on this box, where most local
+commands are refused.
 
 Work from the anomaly outward:
 

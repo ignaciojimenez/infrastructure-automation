@@ -16,9 +16,12 @@
      other tool.
   2. A `*` matches any text, spaces included, anywhere in the rule.
   3. Each part of a compound command (&&, ||, ;, |, newlines) must be allowed
-     on its own, and a deny matches any part. `ssh h-agent cmd | grep x`
-     therefore needs grep allowed locally and is refused; quoting the pipe
-     into the remote command is what works (the system prompt says so).
+     on its own, and a deny matches any part. Forced on agent-lxc
+     2026-11-28: `ssh cwwk-agent hostname | wc -c` RAN with no rule for wc,
+     so Claude Code passes some read-only commands by itself (which ones is
+     not enumerated here); `cat /etc/hostname` was refused. The run's working
+     directory is the model account's home. Quoting the pipe into the remote
+     command is what the system prompt asks for.
 
   "ssh -*" and "ssh <host>-agent -*" (one per fleet host) are denied. ssh
   parses options before AND right after the host, and -F, -i or -E make it
