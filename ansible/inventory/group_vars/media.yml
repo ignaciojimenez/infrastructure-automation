@@ -25,6 +25,8 @@ transmission_umask: 2
 # (tasks/credentials.yml). The password is stored as Transmission's own hash.
 transmission_rpc_username: "{{ vault_transmission_rpc_username }}"
 transmission_rpc_password_hash: "{{ vault_transmission_rpc_password_hash }}"
+# Plaintext too, for the sorter's RPC call; the role asserts it matches the hash.
+transmission_rpc_password: "{{ vault_transmission_rpc_password }}"
 
 # Samba Configuration
 samba_shares:
@@ -44,12 +46,12 @@ samba_shares:
 # Cobra Scripts Configuration
 cobra_folder: "{{ home_dir }}/.cobra"
 enable_cobra_scripts: true
-enable_cobra_rss: true
+enable_cobra_rss: false  # series feed retired 2026-11-28; streaming replaced it
 
-# Incron Configuration
-enable_incron: true
-incron_monitor_folder: "{{ transmission_download_dir }}"
-incron_action_script: "{{ cobra_folder }}/incron_transmission_action"
+# Finished downloads: Transmission's done-script sorts them (transmission role)
+enable_transmission_sorting: true
+transmission_movies_dir: "{{ external_drive_mount }}/Video/Peliculas_pending"
+transmission_series_dir: "{{ external_drive_mount }}/Video/Series_pending"
 
 # VPN Monitoring
 enable_vpn_check: true

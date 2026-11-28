@@ -12,15 +12,6 @@
     update_cache: true
   tags: [media, cobra, packages]
 
-- name: Install tvnamer via pip
-  become: true
-  ansible.builtin.pip:
-    name: tvnamer
-    state: present
-    executable: pip3
-    break_system_packages: true
-  tags: [media, cobra, packages]
-
 - name: Clone cobra repository
   ansible.builtin.git:
     repo: "https://github.com/{{ gh_profile }}/cobra.git"
@@ -66,11 +57,14 @@
   when: enable_cobra_scripts | default(false)
   tags: [media, cobra]
 
+# The showRSS feed adds every new episode of the subscribed shows to
+# Transmission. Off since 2026-11-28: streaming replaced it. The toggle drives
+# `state`, so turning it off removes the cron entry instead of orphaning it.
 - name: Configure hourly RSS feed check
   ansible.builtin.cron:
     name: "Hourly RSS checks"
     special_time: "hourly"
     job: "/usr/bin/python3 {{ cobra_folder }}/rss.py >> {{ cobra_folder }}/logs/rss.log 2>&1"
     user: "{{ ansible_user }}"
-  when: enable_cobra_rss | default(false)
+    state: "{{ 'present' if enable_cobra_rss | default(false) else 'absent' }}"
   tags: [media, cobra, cron]
