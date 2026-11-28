@@ -12,7 +12,8 @@
 #      (libtransmission/crypto-test.c, test_ssha1). They check the matcher used below.
 #   2. bin/transmission-rpc-credentials generates hashes that matcher accepts,
 #      and a wrong password does not match.
-#   3. The template has no credential default left.
+#   3. The template has no credential default left, and the role reloads the
+#      daemon instead of stopping it.
 #   4. The role's assert, run by ansible-playbook on localhost: missing vars,
 #      a vault var that does not exist, the old `{changeme}` and a plaintext
 #      password all fail; Transmission's vector passes.
@@ -101,6 +102,20 @@ if grep -q '"message-level": 1,' "$TEMPLATE"; then
     pass "message-level is 1, what the daemon writes back under --log-error"
 else
     fail "message-level differs from the daemon's --log-error, so the file never converges"
+fi
+
+# 3b ── the role never takes the daemon down to configure it: a stop before the
+# template and a start at the end meant any failure in between left it stopped.
+TASKS_CODE=$(grep -hv '^[[:space:]]*#' "$ROLE/tasks/"*.yml "$ROLE/handlers/"*.yml)
+if printf '%s\n' "$TASKS_CODE" | grep -Eq 'state: (stopped|restarted)'; then
+    fail "the role stops or restarts transmission-daemon"
+else
+    pass "the role never stops or restarts the daemon"
+fi
+if printf '%s\n' "$TASKS_CODE" | grep -A12 'src: settings.json.j2' | grep -q 'notify: reload transmission'; then
+    pass "the settings template notifies a reload"
+else
+    fail "the settings template does not notify a reload"
 fi
 
 # 4 ── the role's assert, run for real. No repo ansible.cfg: no vault, no inventory.
