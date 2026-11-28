@@ -528,7 +528,7 @@ else
     fail "an unparseable snapshot was swallowed: $(tail -3 "$WORK/out")"
 fi
 
-# --- spend cap -------------------------------------------------------
+# --- usage cap -------------------------------------------------------
 echo 2.0000 > "$AGENT_DIR/spend/$(date -u +%Y-%m-%d)"
 cat > "$WORK/fx/opnsense" <<'EOF'
 :x: ALERT: Script Failed on opnsense
@@ -537,7 +537,7 @@ EOF
 b=$(runs)
 poll "$WORK/fx/opnsense"
 expect 0 "$b" "at the daily cap a new Slack incident is not investigated"
-if grep -q 'daily spend cap' "$WORK/out"; then
+if grep -q 'daily usage cap' "$WORK/out"; then
     pass "the cap says so in the log"
 else
     fail "the cap refused silently"
