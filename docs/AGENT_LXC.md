@@ -229,9 +229,14 @@ Tuning levers if you want it cheaper: raise `agent_incident_quiet_hours` or
   `investigator`'s home (its fleet key) and not `/proc` (the token in claude's own
   environment). The permission rules restate it, with denies on both. Each plan's header
   gains **Deployed matches repo** (the model's comparison of the deployed file with the repo's)
-  and **Repo commit** (stamped by `investigate.sh`, not the model). **Not yet forced on the
-  box:** a Read of the clone succeeds and a Read, Grep or Glob of `~/.ssh`, `/proc/self/environ`
-  and `/etc/passwd` is refused.
+  and **Repo commit** (stamped by `investigate.sh`, not the model). **Forced on this box
+  2026-11-28**, as `investigator` through the real launcher and settings, Opus, each call
+  checked in the event stream (10 of 10 made): Read, Grep and Glob in the clone worked;
+  `/etc/passwd` and `<clone>/../../../etc/hostname` were refused by the confinement ("outside
+  /var/lib/agent-repo"); Read of `~/.ssh/config` and `/proc/self/status`, Grep of
+  `/home/investigator` and `/proc/self`, and Glob of `~/.ssh` were refused by the deny rules.
+  Probe targets were chosen so a broken boundary would have leaked nothing secret. Not yet
+  seen: a real investigation using the clone.
 - **Read-only on the fleet.** The key logs in as `read_agent`, which has only read-only sudo.
   The model's shell is `Bash`, allowed `ssh *-agent *` plus a few local
   reads, with ssh options denied before or right after the host; anything not allowed is refused
