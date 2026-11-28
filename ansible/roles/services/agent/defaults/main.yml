@@ -276,6 +276,21 @@ agent_incident_subjects_py: "{{ agent_lib_dir }}/incident_subjects.py"
 agent_claude_settings_file: "{{ agent_lib_dir }}/claude_settings.json"
 agent_claude_prompt_file: "{{ agent_lib_dir }}/investigator_prompt.md"
 
+# A read-only clone of this repo for Tier 2 to read (2026-11-28). Before it,
+# plans guessed repo paths and could not read the code behind an alert, so a
+# builder was handed a diagnosis nobody had checked against the source.
+#
+# Public HTTPS, no credential: nothing on this box can push. vault.yml arrives
+# encrypted and there is no vault password here. Owned by the primary user,
+# who refreshes it to origin/main before each model run; the model account
+# can read it and write nothing in it. Claude Code runs with this as its
+# working directory, and --restricted confines its file tools (Read, Grep,
+# Glob) to the working directory, which keeps them out of the model
+# account's home (its fleet key) and out of /proc (the token in its
+# environment).
+agent_repo_url: "https://github.com/ignaciojimenez/infrastructure-automation.git"
+agent_repo_dir: /var/lib/agent-repo
+
 # ------------------------------------------------------------
 # Linear filer — Tier 1 findings become agent/fleet issues (PER-85 part 1)
 # ------------------------------------------------------------

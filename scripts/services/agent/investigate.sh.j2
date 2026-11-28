@@ -47,6 +47,8 @@ EFFORT="{{ agent_effort }}"
 # Root-owned: the permission rules and the whole system prompt.
 CLAUDE_SETTINGS="{{ agent_claude_settings_file }}"
 CLAUDE_PROMPT="{{ agent_claude_prompt_file }}"
+# The repo clone the model reads; the launcher runs it there.
+REPO_DIR="{{ agent_repo_dir }}"
 
 # Slack watch
 SLACK_CHANNEL="{{ agent_slack_channel }}"
@@ -372,6 +374,39 @@ over_spend_cap() {
     return 0
 }
 
+# repo_refresh — move the clone to origin/main before a model run. Sets
+# REPO_COMMIT (empty when there is no clone) and REPO_NOTE (why the clone may
+# not be main, or empty). Never fatal: a run on a stale clone, said so in the
+# prompt and the plan, beats no investigation.
+#
+# The low-speed limit stands in for a timeout: a fetch that stalls holds the
+# flock, and so all Tier 2 work. reset --hard, because nothing on this box
+# writes there (the model account cannot), so any difference is debris.
+repo_refresh() {
+    REPO_NOTE=""
+    if ! _rerr=$(git -C "$REPO_DIR" -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 \
+            fetch -q origin main 2>&1 && git -C "$REPO_DIR" reset -q --hard FETCH_HEAD 2>&1); then
+        REPO_NOTE="refresh failed, may be behind main: $(printf '%s' "$_rerr" | tr '\n' ' ' | cut -c1-160)"
+    fi
+    REPO_COMMIT=$(git -C "$REPO_DIR" rev-parse --short=12 HEAD 2>/dev/null) || REPO_COMMIT=""
+    [ -n "$REPO_COMMIT" ] || REPO_NOTE="no clone at $REPO_DIR"
+    [ -n "$REPO_NOTE" ] && echo "WARN: repo clone: $REPO_NOTE" >&2
+    return 0
+}
+
+# repo_context — the first lines of every prompt: which commit the model is
+# reading, so it does not have to ask git (it cannot run git).
+repo_context() {
+    if [ -n "$REPO_COMMIT" ]; then
+        printf 'Repo: infrastructure-automation, cloned at %s (your working directory), main at commit %s.' \
+            "$REPO_DIR" "$REPO_COMMIT"
+        [ -n "$REPO_NOTE" ] && printf ' Warning: %s.' "$REPO_NOTE"
+        printf '\n\n'
+    else
+        printf 'Repo: no clone is available this run (%s). Write "not checked — no repo clone" for Deployed matches repo.\n\n' "$REPO_NOTE"
+    fi
+}
+
 # run_agent — prompt on stdin, model RUN_MODEL_ID. Claude Code's
 # --output-format json is one result object: the final text in .result, the
 # run's cost in .total_cost_usd, how it ended in .subtype. Sets AGENT_OUTPUT,
@@ -390,9 +425,12 @@ run_agent() {
     # --restricted: user and project settings files ignored, so nothing in the
     # model account's home can change these rules. --tools Bash: the only
     # tool. --strict-mcp-config with an empty config: no MCP server at all.
+    # --tools Read,Grep,Glob: the repo clone, the launcher's working
+    # directory, which is as far as --restricted lets them reach.
+    repo_refresh
     # shellcheck disable=SC2086
-    _raw=$($MODEL_RUN -p --output-format json --no-session-persistence \
-        --restricted --tools Bash \
+    _raw=$( { repo_context; cat; } | $MODEL_RUN -p --output-format json --no-session-persistence \
+        --restricted --tools Bash,Read,Grep,Glob \
         --strict-mcp-config --mcp-config '{"mcpServers":{}}' \
         --settings "$CLAUDE_SETTINGS" --system-prompt-file "$CLAUDE_PROMPT" \
         --permission-mode dontAsk --permission-prompts none \
@@ -483,6 +521,16 @@ run_and_report() {
     if [ -z "$(printf '%s' "$_summary" | tr -d '[:space:]')" ]; then
         _summary=$(printf '%s\n' "$_plan" | grep -v '^[[:space:]]*$' | head -6)
     fi
+
+    # Stamp the commit the model read, at the end of the header list. Written
+    # here, not by the model: a builder trusts this line to say which code the
+    # diagnosis was checked against.
+    _stamp="- **Repo commit:** ${REPO_COMMIT:-none}${REPO_NOTE:+ ($REPO_NOTE)}"
+    _plan=$(printf '%s\n' "$_plan" | STAMP="$_stamp" awk '
+        !done && /^- \*\*/ { inhdr = 1 }
+        !done && inhdr && !/^- \*\*/ { print ENVIRON["STAMP"]; done = 1 }
+        { print }
+        END { if (!done) print ENVIRON["STAMP"] }')
 
     _slug=$(printf '%s\n' "$_plan" | sed -n 's/^#[[:space:]]*//p' | head -1 \
         | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-' \

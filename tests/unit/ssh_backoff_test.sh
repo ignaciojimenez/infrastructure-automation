@@ -89,6 +89,7 @@ python3 "$REPO_ROOT/tests/lib/render_j2.py" "$INVESTIGATE_TMPL" "$WORK/investiga
     agent_effort=test-effort \
     agent_claude_settings_file=/test/claude_settings.json \
     agent_claude_prompt_file=/test/investigator_prompt.md \
+    agent_repo_dir="$WORK/no-clone" \
     agent_model_run="$WORK/bin/claude" || exit 1
 
 # ------------------------------------------------------------------

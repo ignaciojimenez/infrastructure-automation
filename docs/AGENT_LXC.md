@@ -216,8 +216,24 @@ Tuning levers if you want it cheaper: raise `agent_incident_quiet_hours` or
   `--strict-mcp-config` with an empty config loads no MCP server. ⚠️ Claude Code itself lives
   in that home and updates itself there, so a compromised run could rewrite the binary a later
   run executes (as `investigator`, with nothing it does not already have).
+- **A read-only clone of this repo, and file tools that reach only it (2026-11-28).** Plans
+  used to guess repo paths: Tier 2 had the hosts and no code, the builder the code and no hosts,
+  and a builder was handed diagnoses nobody had checked against the source (the 2026-11-27
+  review of 30 builder PRs). `/var/lib/agent-repo` is a public HTTPS clone, no credential,
+  owned by `choco` and readable by `investigator`; `investigate.sh` moves it to `origin/main`
+  before each model run (a failed refresh is logged, named in the prompt and in the plan, and
+  does not stop the run). vault.yml is in it encrypted, and there is no vault password on this
+  box. The model gets `Read`, `Grep` and `Glob` beside `Bash`. **The boundary is
+  `--restricted`**, which confines the file tools to the working directories, and
+  `run_model.sh` starts Claude Code in the clone, so the clone is the only one: not
+  `investigator`'s home (its fleet key) and not `/proc` (the token in claude's own
+  environment). The permission rules restate it, with denies on both. Each plan's header
+  gains **Deployed matches repo** (the model's comparison of the deployed file with the repo's)
+  and **Repo commit** (stamped by `investigate.sh`, not the model). **Not yet forced on the
+  box:** a Read of the clone succeeds and a Read, Grep or Glob of `~/.ssh`, `/proc/self/environ`
+  and `/etc/passwd` is refused.
 - **Read-only on the fleet.** The key logs in as `read_agent`, which has only read-only sudo.
-  The model's only tool is `Bash` (`--tools Bash`), allowed `ssh *-agent *` plus a few local
+  The model's shell is `Bash`, allowed `ssh *-agent *` plus a few local
   reads, with ssh options denied before or right after the host; anything not allowed is refused
   (`--permission-mode dontAsk`). Claude Code checks deny before allow wherever a rule is
   declared, and each part of a piped or chained command separately. Claude Code also passes

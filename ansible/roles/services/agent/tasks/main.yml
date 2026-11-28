@@ -20,6 +20,7 @@
       - openssh-client
       - jq       # enhanced_monitoring_wrapper parses its state file with jq
       - curl     # Slack delivery from the wrapper
+      - git      # Tier 2's read-only clone of this repo (agent_repo_dir)
     state: present
     update_cache: true
   when: os_family == "debian"
@@ -622,6 +623,30 @@
         owner: "{{ primary_user }}"
         group: "{{ infrastructure_group }}"
         mode: '0750'
+
+    # The clone Tier 2 reads (agent_repo_dir). 0755 and the primary user's:
+    # the model account reads it and can change nothing in it. Cloned once;
+    # investigate.sh moves it to origin/main before each run, so a converge
+    # here must not (update: false) — two writers would fight, and changed=0
+    # would depend on whether main moved between runs.
+    - name: Create the repo clone directory
+      become: true
+      ansible.builtin.file:
+        path: "{{ agent_repo_dir }}"
+        state: directory
+        owner: "{{ primary_user }}"
+        group: "{{ primary_user }}"
+        mode: '0755'
+
+    - name: Clone the repo for Tier 2 to read
+      become: true
+      become_user: "{{ primary_user }}"
+      ansible.builtin.git:
+        repo: "{{ agent_repo_url }}"
+        dest: "{{ agent_repo_dir }}"
+        version: main
+        update: false
+        umask: '0022'
 
     # ------------------------------------------------------------
     # The hand-off: primary user -> root launcher -> model account

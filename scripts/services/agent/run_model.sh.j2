@@ -24,6 +24,7 @@ set -u
 
 MODEL_USER="{{ agent_model_user }}"
 MODEL_HOME="{{ agent_model_home }}"
+REPO_DIR="{{ agent_repo_dir }}"
 
 if [ "$(id -u)" -ne 0 ]; then
     echo "run_model: must run as root, through sudo" >&2
@@ -34,7 +35,12 @@ if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
     exit 1
 fi
 
-cd "$MODEL_HOME" || exit 1
+# The working directory is the repo clone, not the model account's home.
+# --restricted confines Claude Code's file tools (Read, Grep, Glob) to the
+# working directories, so this one line decides what they can reach: the
+# clone, and neither the fleet key in the home nor /proc, where the token
+# sits in claude's own environment. ssh finds its config through HOME, below.
+cd "$REPO_DIR" || exit 1
 # SHELL=/bin/sh: the shell Claude Code's Bash tool runs commands with.
 HOME=$MODEL_HOME USER=$MODEL_USER LOGNAME=$MODEL_USER SHELL=/bin/sh
 export HOME USER LOGNAME SHELL
