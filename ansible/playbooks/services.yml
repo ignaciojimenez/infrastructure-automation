@@ -48,7 +48,7 @@
         - role_config_file.stat.exists | default(false)
       tags: [always]
 
-    # Media host preparation - external storage and cobra scripts
+    # Media host preparation - external storage
     - name: Configure external storage for media hosts
       ansible.builtin.import_tasks: tasks/media_storage.yml
       when:
@@ -56,12 +56,24 @@
         - external_drive_uuid is defined
       tags: [media, storage]
 
-    - name: Install cobra automation scripts
-      ansible.builtin.import_tasks: tasks/cobra_scripts.yml
+    # The cobra repo (showRSS feed; incron -> rename.py -> tvnamer sorting) was
+    # retired 2026-11-28: Transmission's done-script sorts downloads and
+    # streaming replaced the feed. The code stays in the archived GitHub repo;
+    # these remove what it left on the host, credentials included.
+    - name: Remove the retired cobra scripts and their credentials
+      ansible.builtin.file:
+        path: "{{ home_dir }}/.cobra"
+        state: absent
       become: false
-      when:
-        - primary_function | default("") == "media"
-        - enable_cobra_scripts | default(false)
+      when: primary_function | default("") == "media"
+      tags: [media, cobra]
+
+    - name: Remove the retired RSS feed's parser
+      ansible.builtin.apt:
+        name: python3-feedparser
+        state: absent
+      become: true
+      when: primary_function | default("") == "media"
       tags: [media, cobra]
 
     # Not in the homeassistant role, even though dockassist is the only host
