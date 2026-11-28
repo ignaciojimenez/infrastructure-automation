@@ -237,6 +237,11 @@ Tuning levers if you want it cheaper: raise `agent_incident_quiet_hours` or
   `/home/investigator` and `/proc/self`, and Glob of `~/.ssh` were refused by the deny rules.
   Probe targets were chosen so a broken boundary would have leaked nothing secret. Not yet
   seen: a real investigation using the clone.
+- **The Build check (2026-11-28).** A repo-change plan carries a `## Build spec`, and
+  `investigate.sh` checks it against the clone at **Repo commit**, then stamps **Build check**:
+  `passed`, `failed — <reasons>`, or `n/a (Action: …)`. It deletes any **Build check** or
+  **Repo commit** line the model wrote first, because the builder's poller attempts a fault
+  only on `passed` (WORKBENCH.md). The run log records the verdict as `Build check: …`.
 - **Read-only on the fleet.** The key logs in as `read_agent`, which has only read-only sudo.
   The model's shell is `Bash`, allowed `ssh *-agent *` plus a few local
   reads, with ssh options denied before or right after the host; anything not allowed is refused

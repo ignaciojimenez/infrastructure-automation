@@ -5,7 +5,8 @@
 # Two kinds of work, one queue:
 #
 #   fault  agent/fleet — filed by agent-lxc from a sweep or an alert; ready
-#          once a Tier 2 plan comment arrives
+#          once a Tier 2 plan comment arrives whose Build spec passed the
+#          check agent-lxc stamps on it (see "The Build check" below)
 #   task   builder     — filed by Ignacio, by hand or through Claude; ready
 #          at once, its description is the spec
 #
@@ -106,6 +107,7 @@ jq -c '.data.issues.nodes | sort_by(.createdAt) | .[]' "$WORK/resp" > "$WORK/iss
 #   attempt <n> <epoch> started
 #   attempt <n> <epoch> failed <reason>
 #   declined <epoch> <reason>
+#   gated <epoch> <reason>          the plan failed the Build check; no attempt
 #   final <epoch> <pr|handback> <url>
 
 state_of() { printf '%s/issues/%s' "$STATE_DIR" "$1"; }
@@ -115,6 +117,7 @@ attempts_of() {
 }
 is_final() { grep -q '^final ' "$(state_of "$1")" 2>/dev/null; }
 is_declined() { grep -q '^declined ' "$(state_of "$1")" 2>/dev/null; }
+is_gated() { grep -q '^gated ' "$(state_of "$1")" 2>/dev/null; }
 spent_today() {
     if [ -f "$STATE_DIR/daily/$TODAY" ]; then wc -l < "$STATE_DIR/daily/$TODAY" | tr -d ' '; else echo 0; fi
 }
@@ -125,6 +128,7 @@ handback_reasons() {
     awk '
         $1 == "attempt" && $4 == "started" { if ($2 + 0 > n) n = $2 + 0 }
         $1 == "attempt" && $4 == "failed"  { r = $0; sub(/^attempt [0-9]+ [0-9]+ failed /, "", r); failed[$2 + 0] = r }
+        $1 == "gated" { r = $0; sub(/^gated [0-9]+ /, "", r); printf "- Build check: %s\n", r }
         END {
             for (i = 1; i <= n; i++)
                 if (i in failed) printf "- attempt %d: %s\n", i, failed[i]
@@ -170,7 +174,11 @@ handback() {
     _job=$(new_job "$_ref" handback)
     printf '%s\n' "$2" > "$_job/kind"
     {
-        printf 'The builder is handing **%s** back to a human: no change was produced that passed the unit tests and the rig.\n\n' "$_ref"
+        if is_gated "$_ref"; then
+            printf 'The builder is handing **%s** back to a human without trying: the Tier 2 plan is a repo change, but its Build spec did not pass the check.\n\n' "$_ref"
+        else
+            printf 'The builder is handing **%s** back to a human: no change was produced that passed the unit tests and the rig.\n\n' "$_ref"
+        fi
         handback_reasons "$(state_of "$_ref")"
     } > "$_job/handback.md"
     run_as handback "$_ref" "$_job"
@@ -183,9 +191,35 @@ handback() {
     echo "$_ref: handed back — $_url"
 }
 
+# ── The Build check ───────────────────────────────────────────────────────
+#
+# A fault is built from its newest Tier 2 plan, and only when that plan says
+# two things in its header list:
+#
+#   - **Action:** repo-change      the model's verdict: the fix is in the repo
+#   - **Build check:** passed      investigate.sh's verdict on the Build spec
+#
+# The second line is written by investigate.sh on agent-lxc, never by the
+# model: it deletes any line of that name from the model's output, then checks
+# the spec against the clone at the commit the model read (every field filled,
+# confidence high, every path to change exists there or is marked new, the
+# deployed code not known to differ). That clone is not on this box, so the
+# check is made there and only its verdict is read here.
+#
+# Another Action waits: Tier 2 judged it a person's job, and its plan comment
+# says what to do; a later plan may still say repo-change. A repo-change plan
+# whose check failed, or that carries no check at all, is handed back at once,
+# with the reasons, and spends nothing: an attempt on a spec that failed the
+# check is the guess this exists to stop.
+
+plan_field() {
+    # plan_field <name> — the first header line of that name in $plan.
+    printf '%s\n' "$plan" | sed -n "s/^- \*\*$1:\*\*[[:space:]]*//p" | head -1 | tr -d '\r'
+}
+
 # ── Pick one action ───────────────────────────────────────────────────────
 
-waiting_plan=0 waiting_spec=0 at_cap=0 done_already=0
+waiting_plan=0 waiting_spec=0 not_repo=0 at_cap=0 done_already=0
 while read -r issue; do
     ref=$(printf '%s' "$issue" | jq -r '.identifier')
     case "$ref" in *[!A-Za-z0-9-]*|'') echo "WARN: skipping malformed identifier" >&2; continue ;; esac
@@ -207,7 +241,7 @@ while read -r issue; do
     fi
 
     n=$(attempts_of "$ref")
-    if is_declined "$ref" || [ "$n" -ge "$MAX_ATTEMPTS" ]; then
+    if is_declined "$ref" || is_gated "$ref" || [ "$n" -ge "$MAX_ATTEMPTS" ]; then
         handback "$ref" "$kind"
         exit 0
     fi
@@ -220,6 +254,19 @@ while read -r issue; do
         if [ -z "$plan" ]; then
             waiting_plan=$((waiting_plan + 1))
             continue
+        fi
+        action=$(plan_field Action | awk '{print $1}')
+        if [ "$action" != repo-change ]; then
+            not_repo=$((not_repo + 1))
+            continue
+        fi
+        check=$(plan_field 'Build check')
+        if [ "$check" != passed ]; then
+            echo "gated $NOW ${check:-no Build check on the plan: it was not written by investigate.sh, or predates the check}" |
+                cut -c1-600 >> "$(state_of "$ref")" || die "cannot record the Build check"
+            echo "$ref: plan not buildable — ${check:-no Build check}"
+            handback "$ref" "$kind"
+            exit 0
         fi
     else
         # A task's spec is its description, and only that: comments are not
@@ -283,5 +330,5 @@ while read -r issue; do
     exit 0
 done < "$WORK/issues"
 
-echo "builder poll: nothing to do ($(wc -l < "$WORK/issues" | tr -d ' ') open; $done_already finished, $waiting_plan waiting for a plan, $waiting_spec tasks with no description, $at_cap held by the daily cap of $DAILY_CAP)"
+echo "builder poll: nothing to do ($(wc -l < "$WORK/issues" | tr -d ' ') open; $done_already finished, $waiting_plan waiting for a plan, $not_repo with a plan that is not a repo change, $waiting_spec tasks with no description, $at_cap held by the daily cap of $DAILY_CAP)"
 exit 0

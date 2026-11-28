@@ -253,8 +253,9 @@ Ignacio asked for (`builder`, filed by hand or through Claude). Design and what
 was rejected: ARCHITECTURE_DECISIONS.md § Agent Access.
 
 ```
-agent-lxc   :37 sweep -> :47 Tier 2 plan -> :57 filer: agent/fleet issue + plan comment
+agent-lxc   :37 sweep -> :47 Tier 2 plan, stamped with its Build check -> :57 filer: agent/fleet issue + plan comment
 workbench   :17 fleet-builder.timer (root): oldest ready Todo issue, agent/fleet or builder
+              -> (a fault) newest plan not repo-change: wait; Build check not passed: hand back, no attempt
               -> attempt recorded -> as autobuilder: worktree builder/fleet-<n> from origin/main
               -> claude -p (Opus, high effort; file tools only, no MCP) -> diff limits -> unit tests
               -> (a fault) its new tests fail on main -> CI lint -> rig_loop.sh
@@ -273,7 +274,7 @@ to say) rather than a guess. Differences from a fault:
 
 | | fault (`agent/fleet`) | task (`builder`) |
 |---|---|---|
-| ready when | a Tier 2 plan comment exists | at once, if the description is not empty |
+| ready when | the newest Tier 2 plan says repo-change and its Build check passed | at once, if the description is not empty |
 | branch / title | `builder/fleet-<n>`, `fix(fleet#<n>): …` | `builder/per-<n>`, `<type>(PER-<n>): …`, type from a closed list |
 | link to the issue | the filer's comment | Linear's own, from the title and branch |
 | closes | the filer, once the finding is absent for a day | Linear, when Ignacio merges the PR |
@@ -335,6 +336,29 @@ PR lists which tests failed on main. Tasks are exempt: their spec is
 Ignacio's, and a refactor's test may rightly pass on main. **The gap it
 leaves:** a test that the check still alerts on the real failure passes on
 main too, so nothing here proves the change did not just mute the check.
+The Build spec's **Must keep** is where that case is named; the builder is
+told to test it, and nothing yet checks that it did.
+
+**A fault is built only from a Build spec that passed the check (2026-11-28).**
+Until now any plan comment made a fault ready, so plans that said
+`host-action`, or named a deployed path for the repo file, reached the builder
+anyway. Tier 2's plan now carries a `## Build spec`: Root cause, Confidence,
+Disproof, Change (repo paths), Must stop, Must keep, Out of scope.
+`investigate.sh` checks it on agent-lxc, against the clone at the commit the
+model read, and stamps one header line the model cannot write (any line it
+writes under that name is deleted first):
+
+| Build check | when | the poller |
+|---|---|---|
+| `passed` | every field filled; Confidence `high`; each Change path exists at that commit, or is `(new)` in a directory that does; Deployed matches repo is not `no` | attempts it |
+| `failed — <reasons>` | any of those fails, or there was no clone | hands it back at once with the reasons; no attempt is spent |
+| `n/a (Action: …)` | the plan is not a repo change | waits: the plan comment tells a person what to do, and a later plan may say repo-change |
+
+The check is made on agent-lxc because the clone is there and this box has no
+copy root can trust (`autobuilder`'s clone is writable by the code it tests).
+The poller reads only the verdict, from the newest plan. A spec can pass and
+still be wrong: the builder's prompt makes the spec its job, and tells it to
+decline, naming the field, when the code shows the spec is wrong.
 
 **CI's lint runs before the rig (PER-159).** `scripts/ci/lint.sh` is the one
 copy of CI's lint (ansible-lint, Jinja and playbook syntax, shellcheck on

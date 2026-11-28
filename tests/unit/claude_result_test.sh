@@ -255,8 +255,9 @@ rm -f "$WORK"/plans/*.md
 run
 sha=$(origin_head)
 if [ "$(git -C "$WORK/repo" rev-parse --short=12 HEAD)" = "$sha" ] &&
-    [ "$(grep -A2 -F -- '- **Deployed matches repo:** yes' "$WORK"/plans/*.md)" = "- **Deployed matches repo:** yes
-- **Repo commit:** $sha" ] && [ "$(grep -c 'Repo commit' "$WORK"/plans/*.md)" -eq 1 ]; then
+    [ "$(grep -A3 -F -- '- **Deployed matches repo:** yes' "$WORK"/plans/*.md)" = "- **Deployed matches repo:** yes
+- **Repo commit:** $sha
+- **Build check:** failed — no Build spec section" ] && [ "$(grep -c 'Repo commit' "$WORK"/plans/*.md)" -eq 1 ]; then
     pass "a new commit on main is fetched before the run, and stamped once, before the body ($sha)"
 else
     fail "clone at $(git -C "$WORK/repo" rev-parse --short=12 HEAD), origin $sha, plan: $(cat "$WORK"/plans/*.md)"
