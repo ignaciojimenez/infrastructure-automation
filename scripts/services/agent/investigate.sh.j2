@@ -331,16 +331,18 @@ alert_failure_throttled() {
 }
 
 # ============================================================
-# Daily spend cap — the backstop, not the dedup
+# Daily usage cap — the backstop, not the dedup
 #
-# Every run's cost goes into a per-UTC-day ledger, the digest's included. Past
+# On the subscription nothing is billed: a run's "cost" is what it would
+# have cost at API prices, the proxy for how much of Ignacio's quota it used.
+# Every run's usage goes into a per-UTC-day ledger, the digest's included. Past
 # the cap, anomaly and Slack investigations stop until the day rolls over; the
 # digest still runs, because skipping it loses a whole week. The incidents
 # above are the control. This exists for the key that churns in a way nobody
 # has seen yet, so it sits well above a real bad day. 0 disables it.
 #
-# ⚠️ It undercounts: a run that times out or fails is recorded as $0, though
-# it may have spent tokens before it died.
+# ⚠️ It undercounts: a run that times out is recorded as $0, though it may
+# have used quota before it died.
 # ============================================================
 
 spend_file() { printf '%s/%s' "$SPEND_DIR" "$(date -u +%Y-%m-%d)"; }
@@ -361,12 +363,12 @@ spend_add() {
 }
 
 # over_spend_cap <what> — true, and says so (throttled), once today's spend
-# has reached the cap.
+# usage has reached the cap.
 over_spend_cap() {
     awk -v s="$(spend_today)" -v c="$DAILY_SPEND_CAP" \
         'BEGIN { exit !(c + 0 > 0 && s + 0 >= c + 0) }' || return 1
-    echo "daily spend cap \$${DAILY_SPEND_CAP} reached (\$$(spend_today) today); not investigating $1" >&2
-    alert_failure_throttled ":warning: Tier 2 daily spend cap (\$${DAILY_SPEND_CAP}) reached on agent-lxc — investigations paused until 00:00 UTC. See ~/.logs/investigate.log"
+    echo "daily usage cap \$${DAILY_SPEND_CAP} at API prices reached (\$$(spend_today) today); not investigating $1" >&2
+    alert_failure_throttled ":warning: Tier 2 daily usage cap (\$${DAILY_SPEND_CAP} at API prices) reached on agent-lxc — investigations paused until 00:00 UTC, to leave the subscription quota alone. See ~/.logs/investigate.log"
     return 0
 }
 
@@ -458,7 +460,7 @@ run_and_report() {
     _header="$2"
     REPORT_PLAN=""
     run_agent
-    echo "run cost: \$${AGENT_COST}"
+    echo "run usage: \$${AGENT_COST} at API prices"
     spend_add "$AGENT_COST"
     if [ "$AGENT_RC" -ne 0 ]; then
         echo "run failed (rc=$AGENT_RC): $AGENT_OUTPUT" >&2
@@ -494,7 +496,7 @@ run_and_report() {
         _note="(Could not write the plan file — check the log.)"
     fi
 
-    slack "$_channel" "${_header} (cost \$${AGENT_COST})
+    slack "$_channel" "${_header} (usage ~\$${AGENT_COST} at API prices)
 
 $_summary
 

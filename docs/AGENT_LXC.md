@@ -30,7 +30,7 @@ that is structural (its account is read-only, and the model's only tool is a she
 
 All on `agent-lxc`, via cron:
 
-| When | Job | Spends? | Output |
+| When | Job | Uses quota? | Output |
 |---|---|---|---|
 | Hourly **:37** | `fleet_health_check.sh` (Tier 1 sweep) | never | On a finding: `#home-alerts` + writes `~/.agent/last_anomaly.json` |
 | Hourly **:47** | `investigate.sh` (anomaly) | only for a finding with no open incident | `#home-alerts`: summary + plan file |
@@ -141,7 +141,7 @@ Every investigation produces two things:
    *What is wrong · Evidence (real commands + output) · Cause (with confidence) · **Preconditions**
    · Proposed fix · Risk · Rollback.*
 2. A **Slack summary** to `#home-alerts` (or `#home-logging` for the digest) — severity-first,
-   a few sentences, with the plan path and the run's cost.
+   a few sentences, with the plan path and the run's usage at API prices.
 
 **To act on a plan:**
 - Read the summary in Slack; open the full plan on the box if you want the evidence.
@@ -172,12 +172,13 @@ spent quota makes runs fail, not bill; the failure alert quotes the reason.
   subject) (Sonnet 5; Opus at high effort since 2026-11-28, about twice that per token
   and not yet measured). The 2026-09-13 raspotify outage replayed against the incident
   dedup: 2 runs / $0.61.
-- **Daily cap** `agent_daily_spend_cap_usd` ($6.00 since the move to Opus, $2.00 before, in those notional dollars): past it,
+- **Daily usage cap** `agent_daily_spend_cap_usd` ($6.00 at API prices since the move to Opus, $2.00 before; the name predates the subscription): past it,
   anomaly and Slack investigations pause until 00:00 UTC (the digest still runs) with one
   throttled `#home-alerts` warning. It now protects his quota rather than a bill. A run
   that ends badly (max turns, a refused request) records what it used; only a timed-out
   run is recorded as $0.
-- Per-run cost is logged (`run cost: $…`), posted in each Slack summary, and summed per UTC
+- Per-run usage is logged (`run usage: $… at API prices`), posted in each Slack summary as
+  `(usage ~$… at API prices)`, and summed per UTC
   day in `~/.agent/spend/<date>`.
 - **Revoking the token**: it is the box's own (`vault_agent_claude_token`, not the
   workbench's), so revoking it touches nothing else. ⚠️ How to revoke a setup-token is not

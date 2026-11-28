@@ -146,8 +146,8 @@ else
     fail "no plan file in $WORK/plans"
 fi
 if grep -q 'All quiet this week' "$WORK/posts/LOGHOOK" 2>/dev/null &&
-    grep -qF "cost \$0.4321" "$WORK/posts/LOGHOOK"; then
-    pass "summary and cost posted to #home-logging"
+    grep -qF "(usage ~\$0.4321 at API prices)" "$WORK/posts/LOGHOOK"; then
+    pass "summary and usage at API prices posted to #home-logging"
 else
     fail "logging post: $(cat "$WORK/posts/LOGHOOK" 2>/dev/null)"
 fi
