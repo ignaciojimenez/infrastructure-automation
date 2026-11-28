@@ -147,6 +147,11 @@
     state: started
   tags: [plex, service]
 
+- name: Set the server preferences the repo owns
+  ansible.builtin.import_tasks: preferences.yml
+  when: plex_preferences | length > 0
+  tags: [plex, preferences]
+
 # ============================================================
 # Monitoring Configuration
 # ============================================================

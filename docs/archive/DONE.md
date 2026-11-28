@@ -17,6 +17,7 @@ there rather than restating. Open work lives in [`TODO.md`](../TODO.md).
 
 ## Contents
 
+- [2026-11-28 — the TV plays Plex directly again, and Plex's settings are code](#2026-11-28--the-tv-plays-plex-directly-again-and-plexs-settings-are-code)
 - [2026-11-28 — cobra's Samba and Plex repo converge from their roles (PER-72)](#2026-11-28--cobras-samba-and-plex-repo-converge-from-their-roles-per-72)
 - [2026-11-28 — finished downloads sort themselves again, through Transmission's own hook](#2026-11-28--finished-downloads-sort-themselves-again-through-transmissions-own-hook)
 - [2026-11-28 — Tier 2 runs Claude Code on the subscription, not OpenCode on an API key (item 55, PER-201)](#2026-11-28--tier-2-runs-claude-code-on-the-subscription-not-opencode-on-an-api-key-item-55-per-201)
@@ -92,6 +93,36 @@ there rather than restating. Open work lives in [`TODO.md`](../TODO.md).
 ---
 
 
+
+## 2026-11-28 — the TV plays Plex directly again, and Plex's settings are code
+
+**Every Plex app was on the 2 Mbps relay, the TV included.** The TV showed cobra as *Indirecto — 2 Mbps*. The 1080p H.264 Hobbit was transcoded to SD and its DTS audio to AAC, a Plex Transcoder at about one core of cobra's four. Two separate blocks caused it:
+- **DNS:** Unbound's rebind protection stripped every `*.plex.direct` answer (a public name pointing at a private IP), so apps lost the secure local path. Fixed by exempting `plex.direct` ([NETWORK.md](../NETWORK.md#rebind-protection-and-its-one-exception-plexdirect-2026-11-28)).
+- **Firewall:** the TV's VLAN has a default deny, which dropped its 224 direct attempts to `cobra:32400` (19:46–22:30). Fixed with a single-host pass rule; which device, address and VLAN are in `docs/local/FIREWALL_EXCEPTIONS.md`.
+DNS alone did not change anything for the TV; the firewall log found the second block. Both are OPNsense GUI changes, captured by its daily `config.xml` backup.
+
+Verified: the dashboard shows the TV as *Local — 27 Mbps*, secure, with video, DTS 5.1 audio and subtitles all *Reproducción directa*. No transcoder runs, cobra's load fell from about 2 to 0.08, and the firewall has no blocks since the rule.
+
+**Decided: Plex's server settings are code.** `plex_preferences` in `group_vars/media.yml` holds them as Plex's own setting ids. `tasks/preferences.yml` reads the token on the host (`no_log`), reads every setting through the local API, sends only those that differ (booleans as 1/0), and reads them back. Values set on 2026-11-28:
+- **Redes LAN:** VLANs 20/40/80/100 and the WireGuard peers count as local. Before, only cobra's own subnet did, so every other VLAN got remote limits.
+- **Full library scan:** 15 min → 12 h; file-change scans already catch new files.
+- **Scanner at lower priority:** on.
+- **DLNA:** off. No client used it, and it served the library without a login.
+- **Maintenance window:** 01:00–04:00, so it ends before the weekly 04:00 backup stops Plex.
+
+Verified:
+- Unit test `plex_preferences` runs the task file against a fake Plex API:
+  - `--check` sends nothing;
+  - a real run sets only what differs;
+  - a second run is `changed=0`, and a drifted setting is the only one set back;
+  - an unknown id, an ignored PUT and a wrong token each fail;
+  - the token never appears in the output.
+  Mutating the task (drop the difference check; make the read-back compare nothing) fails it. One mutant survived: `uri` is already skipped under `--check`, so the explicit guard is redundant, and was kept.
+- On cobra: `--check` found all six already at the repo's values. A real run with two values drifted set them, and a normal run set them back; both passed the read-back. A third run was `changed=0`.
+
+**Found, left as is:**
+- **Remote access:** Plex's remote-access setting is on but cannot open anything. OPNsense runs no UPnP and has no port forward, so the server is unreachable from outside, and the relay stays as a low-quality fallback. Full quality away from home goes through the existing WireGuard road-warrior (`wg1` peers may already reach cobra). Not yet tested from outside.
+- **Fan:** cobra's fan never reports turning. The Pi 5 drives its fan header (`dtparam=cooling_fan=on`; duty 75→125 when forced), but the tachometer reads 0 RPM, and `vcgencmd` shows past thermal throttling. Waiting on which cooler is fitted and where it is plugged in.
 
 ## 2026-11-28 — cobra's Samba and Plex repo converge from their roles (PER-72)
 

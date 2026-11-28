@@ -53,6 +53,7 @@ Sections `1.`–`13.` under *Confirmed drift and defects* are numbered findings 
   - [A second Unbound on loopback — REMOVED 2026-11-20](#a-second-unbound-on-loopback--removed-2026-11-20)
   - [The firewall's own lookups go to 1.1.1.1](#the-firewalls-own-lookups-go-to-1111)
   - [Port 53 redirect](#port-53-redirect)
+  - [Rebind protection, and its one exception: `plex.direct` (2026-11-28)](#rebind-protection-and-its-one-exception-plexdirect-2026-11-28)
 - [⚠️ Confirmed drift and defects](#-confirmed-drift-and-defects)
   - [1. wg9 (Mullvad US3) is dead, and Quad9 is routed through it — RESOLVED](#1-wg9-mullvad-us3-is-dead-and-quad9-is-routed-through-it--resolved)
   - [2. cwwk bypasses the estate resolver — RESOLVED](#2-cwwk-bypasses-the-estate-resolver--resolved)
@@ -487,6 +488,23 @@ depends on this behaviour.
 
 Note the redirect catches **DNS only**. It does not affect ICMP or other traffic
 to the same address, which is what made the Quad9 finding below need care.
+
+### Rebind protection, and its one exception: `plex.direct` (2026-11-28)
+
+Unbound drops any public answer that points into a private range (*Rebind
+protection networks*: `10.0.0.0/8` and the other RFC 1918/5737 blocks), so a
+public name cannot be made to resolve to a host on this network. Its *Private
+Domains* list exempts `internal` (Dnsmasq's zone) and, since 2026-11-28,
+`plex.direct`.
+
+Plex apps reach a server securely through `<ip-with-dashes>.<cert-hash>.plex.direct`,
+a public name whose answer is the server's private address. With it stripped,
+every app on every VLAN fell back to Plex's relay: about 2 Mbps, so the TV got
+1080p transcoded to SD on cobra's CPU. The exemption is safe because
+`plex.direct` only ever answers with the address written into the name itself.
+Set in the GUI (Services › Unbound DNS › Advanced), per the rule that OPNsense
+is managed there. Verified: cobra's name resolves locally, a different
+private-pointing public name (`10-0-0-1.nip.io`) is still stripped.
 
 ---
 
@@ -1079,6 +1097,12 @@ documented elsewhere in this repo:
 VLAN 80 (WiFi VPN) held a single client at probe time, using a **randomised
 MAC** (locally-administered bit set) — i.e. a phone or laptop with iOS/macOS
 private WiFi addressing on.
+
+**One IoT device may reach one service on VLAN 40 (2026-11-28):** a Plex client,
+to Plex on cobra (TCP 32400), through a single-host pass rule on VLAN100_IoT.
+Before it the IoT default deny dropped every direct connection and Plex fell back
+to its relay. The device, its address and the rule are in
+`docs/local/FIREWALL_EXCEPTIONS.md` (untracked, per disclosure tiering).
 
 ---
 
