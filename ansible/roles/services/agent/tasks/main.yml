@@ -429,19 +429,34 @@
   tags: [agent]
 
 # ============================================================
-# Phase B — OpenCode runtime and Tier 2 investigation
+# Phase B — Claude Code runtime and Tier 2 investigation
 # ============================================================
 #
 # Everything below is inert unless enable_agent_investigate is true AND the
-# vault holds an API key. A half-installed runtime with no credential would
+# vault holds the agent's Claude token. A half-installed runtime with no credential would
 # fail on a cron schedule and page you nightly, so the role skips instead.
 
 - name: Configure Tier 2 investigation
   when:
     - enable_agent_investigate | bool
-    - vault_anthropic_api_key is defined
+    - vault_agent_claude_token is defined
   tags: [agent, investigate]
   block:
+    # agent.env is sourced by sh, so a token with a space in it is cut there
+    # and the rest run as a command: every run then fails "not passed through
+    # sudo". A terminal-wrapped paste did exactly that (2026-11-28). Refuse the
+    # deploy instead, without printing the value.
+    - name: Refuse a malformed Claude token
+      ansible.builtin.assert:
+        that:
+          - vault_agent_claude_token is match('^sk-ant-oat01-[A-Za-z0-9_-]+$')
+        fail_msg: >-
+          vault_agent_claude_token is not one unbroken `claude setup-token`
+          value (sk-ant-oat01-…, no spaces or line breaks). Fix it with
+          ansible-vault edit.
+        quiet: true
+      no_log: true
+
     # With no watermark file the Slack watch falls back to oldest=0 and pulls
     # the last 50 messages of #home-alerts — so a fresh deploy spends Tier 2
     # budget investigating alerts that were resolved weeks ago, and the first
@@ -471,77 +486,19 @@
         state: absent
       tags: [agent, investigate, slack]
 
-    - name: Check the installed OpenCode version
-      ansible.builtin.command:
-        cmd: "{{ opencode_bin }} --version"
-      register: opencode_installed
-      check_mode: false  # read-only probe; must run under --check
-      failed_when: false
-      changed_when: false
-
-    # Pinned + checksummed. get_url verifies the digest before anything is
-    # extracted, so a tampered or truncated download fails closed rather than
-    # installing. The expected hash comes from the GitHub release API, not
-    # from hashing whatever we downloaded first (which would verify nothing).
-    - name: Install the pinned OpenCode release
-      when: opencode_version not in (opencode_installed.stdout | default(''))
-      block:
-        - name: Download the OpenCode release
-          become: true
-          ansible.builtin.get_url:
-            url: "https://github.com/sst/opencode/releases/download/v{{ opencode_version }}/{{ opencode_asset }}"
-            dest: "/tmp/{{ opencode_asset }}"
-            checksum: "sha256:{{ opencode_sha256 }}"
-            mode: '0644'
-            timeout: 120
-
-        - name: Create the OpenCode install directory
-          become: true
-          ansible.builtin.file:
-            path: "{{ opencode_install_dir }}/{{ opencode_version }}"
-            state: directory
-            owner: root
-            group: root
-            mode: '0755'
-
-        - name: Extract OpenCode
-          become: true
-          ansible.builtin.unarchive:
-            src: "/tmp/{{ opencode_asset }}"
-            dest: "{{ opencode_install_dir }}/{{ opencode_version }}"
-            remote_src: true
-            owner: root
-            group: root
-
-        - name: Link the pinned OpenCode into PATH
-          become: true
-          ansible.builtin.file:
-            src: "{{ opencode_install_dir }}/{{ opencode_version }}/opencode"
-            dest: "{{ opencode_bin }}"
-            state: link
-            force: true
-
-      always:
-        - name: Remove the downloaded archive
-          become: true
-          ansible.builtin.file:
-            path: "/tmp/{{ opencode_asset }}"
-            state: absent
-
     # ------------------------------------------------------------
     # The model account (PER-122) — the builder's pattern
     # (roles/services/workbench/tasks/fleet_builder.yml, autobuilder)
     #
-    # OpenCode runs here, not as the primary user, which reads /etc/agent/ by
+    # The model runs here, not as the primary user, which reads /etc/agent/ by
     # group and has passwordless sudo. This account owns its home and nothing
-    # else on the box: no group, no sudo, no credential file. The API key
+    # else on the box: no group, no sudo, no credential file. The Claude token
     # reaches it in the environment of one run.
     #
-    # The home is the model's own, OpenCode config included. OpenCode installs
-    # @opencode-ai/plugin into its config directory on every start (1.18.4,
-    # config.ts), so that directory must be writable. Its permission rules are
-    # therefore a layer the model could in principle rewrite. That is accepted:
-    # they are no longer the barrier, the filesystem is.
+    # Claude Code lives in this home and updates itself there (the workbench's
+    # pattern), so the model could in principle rewrite its own binary for a
+    # later run. Its permission rules and system prompt cannot be: they are
+    # root-owned in agent_lib_dir, and --restricted ignores settings files here.
     # ------------------------------------------------------------
 
     - name: Create the Tier 2 model account
@@ -552,7 +509,7 @@
         create_home: true
         home: "{{ agent_model_home }}"
         password_lock: true
-        comment: "Tier 2 model (OpenCode) — no credentials, no sudo (PER-122)"
+        comment: "Tier 2 model (Claude Code) — no credentials, no sudo (PER-122)"
       register: agent_model_account
 
     # Under --check on a first deploy the account does not exist yet, so every
@@ -579,9 +536,6 @@
             mode: '0700'
           loop:
             - "{{ agent_model_home }}/.ssh"
-            - "{{ agent_model_home }}/.config"
-            - "{{ agent_model_home }}/.config/opencode"
-            - "{{ agent_model_home }}/.config/opencode/agents"
 
         # A copy, not a move: the Tier 1 sweep runs as the primary user and SSHes
         # with the same key. Copied on the box, so the private half never leaves
@@ -625,32 +579,40 @@
             group: "{{ agent_model_user }}"
             mode: '0600'
 
-        - name: Deploy OpenCode configuration
+        # ── Claude Code, as the model account ──────────────────────────────
+        # 🔴 become_user, never plain become: the native installer exits when
+        # it sees uid 0 with SUDO_USER set, because it installs under $HOME
+        # (roles/services/workbench, verified there by reading the script).
+        # Installed once; it updates itself afterwards.
+        - name: Check whether Claude Code is installed for the model account
           become: true
-          ansible.builtin.template:
-            src: opencode.json.j2
-            dest: "{{ agent_model_home }}/.config/opencode/opencode.json"
-            owner: "{{ agent_model_user }}"
-            group: "{{ agent_model_user }}"
-            mode: '0600'
+          ansible.builtin.stat:
+            path: "{{ agent_claude_bin }}"
+          register: agent_claude_installed
 
-        - name: Deploy the infra-monitor agent definition
+        - name: Download the Claude Code installer for the model account
           become: true
-          ansible.builtin.template:
-            src: infra-monitor.md.j2
-            dest: "{{ agent_model_home }}/.config/opencode/agents/infra-monitor.md"
-            owner: "{{ agent_model_user }}"
-            group: "{{ agent_model_user }}"
-            mode: '0600'
+          become_user: "{{ agent_model_user }}"
+          ansible.builtin.get_url:
+            url: "{{ agent_claude_install_url }}"
+            dest: "{{ agent_model_home }}/.claude_install.sh"
+            mode: '0700'
+          when: not agent_claude_installed.stat.exists
 
-        - name: Deploy fleet context for the agent
+        - name: Install Claude Code for the model account
           become: true
-          ansible.builtin.template:
-            src: AGENTS.md.j2
-            dest: "{{ agent_model_home }}/.config/opencode/AGENTS.md"
-            owner: "{{ agent_model_user }}"
-            group: "{{ agent_model_user }}"
-            mode: '0600'
+          become_user: "{{ agent_model_user }}"
+          ansible.builtin.command:
+            cmd: "{{ agent_model_home }}/.claude_install.sh {{ agent_claude_channel }}"
+            chdir: "{{ agent_model_home }}"
+          when: not agent_claude_installed.stat.exists
+          changed_when: true
+
+        - name: Remove the Claude Code installer
+          become: true
+          ansible.builtin.file:
+            path: "{{ agent_model_home }}/.claude_install.sh"
+            state: absent
 
     - name: Ensure the plans directory exists
       become: true
@@ -674,16 +636,32 @@
         group: root
         mode: '0755'
 
+    # Root-owned and world-readable: the model account must read them, and
+    # must not be able to change them for a later run.
+    - name: Deploy the model's permission rules and system prompt
+      become: true
+      ansible.builtin.template:
+        src: "{{ item.src }}"
+        dest: "{{ item.dest }}"
+        owner: root
+        group: root
+        mode: '0644'
+      loop:
+        - { src: claude_settings.json.j2, dest: "{{ agent_claude_settings_file }}" }
+        - { src: investigator_prompt.md.j2, dest: "{{ agent_claude_prompt_file }}" }
+      loop_control:
+        label: "{{ item.dest }}"
+
     # The primary user already has passwordless sudo for ALL on this box, so
     # this grants nothing new. It exists to state the contract on its own: the
-    # one command, and the two variables that cross sudo's environment reset.
+    # one command, and the one variable that crosses sudo's environment reset.
     # Without the env_keep the launcher refuses to run.
     - name: Allow investigate.sh to hand a run to the model account
       become: true
       ansible.builtin.copy:
         content: |
           # Managed by Ansible (roles/services/agent). PER-122.
-          Defaults!{{ agent_model_launcher }} env_keep += "ANTHROPIC_API_KEY FIREWORKS_API_KEY"
+          Defaults!{{ agent_model_launcher }} env_keep += "CLAUDE_CODE_OAUTH_TOKEN"
           {{ primary_user }} ALL=(root) NOPASSWD: {{ agent_model_launcher }}
         dest: /etc/sudoers.d/agent_model
         owner: root
@@ -727,31 +705,37 @@
         group: "{{ infrastructure_group }}"
         mode: '0755'
 
-    # The primary user's ~/.config/opencode belongs to dotfiles now (PER-86),
-    # which links AGENTS.md there. Only regular files are removed, the ones this
-    # role used to template: removing a symlink would undo bootstrap.sh on every
-    # converge.
-    #
-    # 🔴 After the investigate script, never before. With no opencode.json,
-    # OpenCode's built-in default allows every tool. An old investigate.sh
-    # firing from cron between the two tasks would start it as the primary
-    # user, which has passwordless sudo, with nothing denied.
-    - name: Find the OpenCode config this role used to write for the primary user
-      become: true
-      ansible.builtin.stat:
-        path: "/home/{{ primary_user }}/.config/opencode/{{ item }}"
-      loop: [opencode.json, AGENTS.md, agents/infra-monitor.md]
-      register: agent_old_opencode_config
-
-    - name: Remove the OpenCode config this role used to write for the primary user
+    # OpenCode, retired by PER-201: its binary, its releases, and what it kept
+    # in both accounts' homes (choco ran it before PER-122). After the new
+    # investigate script, so no cron run can reach for a binary that is gone.
+    # dotfiles never bootstraps into the primary user on a fleet host (PER-86),
+    # so nothing else owns ~/.config/opencode here.
+    - name: Remove OpenCode
       become: true
       ansible.builtin.file:
-        path: "{{ item.stat.path }}"
+        path: "{{ item }}"
         state: absent
-      loop: "{{ agent_old_opencode_config.results }}"
-      loop_control:
-        label: "{{ item.item }}"
-      when: item.stat.isreg | default(false)
+      loop:
+        - /usr/local/bin/opencode
+        - /opt/opencode
+        - "{{ agent_model_home }}/.config/opencode"
+        - "{{ agent_model_home }}/.local/share/opencode"
+        - "{{ agent_model_home }}/.local/state/opencode"
+        - "{{ agent_model_home }}/.cache/opencode"
+        - "/home/{{ primary_user }}/.config/opencode"
+        - "/home/{{ primary_user }}/.local/share/opencode"
+        - "/home/{{ primary_user }}/.local/state/opencode"
+        - "/home/{{ primary_user }}/.cache/opencode"
+        # Found by the PER-201 acceptance sweep: OpenCode run once as root
+        # (2026-11-26) and as read_agent (2026-07-26, the first setup).
+        - /root/.config/opencode
+        - /root/.local/share/opencode
+        - /root/.local/state/opencode
+        - /root/.cache/opencode
+        - /home/read_agent/.config/opencode
+        - /home/read_agent/.local/share/opencode
+        - /home/read_agent/.local/state/opencode
+        - /home/read_agent/.cache/opencode
 
     # Deliberately a separate cron from the Tier 1 sweep rather than being
     # called by it: Tier 1 stays free, independent, and unable to be broken by
@@ -799,7 +783,7 @@
     - name: Report Tier 2 deployment status
       ansible.builtin.debug:
         msg: |
-          ✅ Tier 2 (OpenCode {{ opencode_version }}) deployed
+          ✅ Tier 2 (Claude Code, {{ agent_claude_channel }} channel) deployed
           Monitor model: {{ agent_monitor_model }}
           Digest model:  {{ agent_digest_model }}
           Plans:         {{ agent_plans_dir }}

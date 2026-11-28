@@ -20,10 +20,10 @@
 # than the wrong assumption. It is a username, not a credential.
 
 vault_infrastructure_user: "choco"
+vault_agent_claude_token: "sk-ant-oat01-FAKE_VAULT_AGENT_CLAUDE_TOKEN"
 vault_agent_control_ip: "10.30.40.0/24"
 vault_agent_ssh_pubkey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAzwUkF8g+nliH4mXRm3Qlslb7TioAHQlvl1w9i5XkN3 fake@testrig"
 vault_alert_token: "TTEST00000/BTEST00000/testrigfakenotarealwebhook00"
-vault_anthropic_api_key: "zQ/QQeZ00xfKXxQWGHXWivcpNgeRvV0PFWtq0GD4aJSdrrpA0jJmO4zOrWBHzHGycIjW0U1iWBcqkB+m"
 vault_anthropic_builder_token: "FAKE_VAULT_ANTHROPIC_BUILDER_TOKEN"
 vault_bootstrap_password: "testonlypassword"
 vault_builder_gh_token: "FAKE_VAULT_BUILDER_GH_TOKEN"
