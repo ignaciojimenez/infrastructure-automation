@@ -83,6 +83,18 @@
     purge: true
   tags: [transmission, sorting]
 
+# Purge keeps what dpkg does not own: the user tables (the dead watch on ready)
+# and a hand-made allow file under incron.d.
+- name: Remove the incron tables the purge leaves behind
+  become: true
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /var/spool/incron
+    - /etc/incron.d
+  tags: [transmission, sorting]
+
 # The drive is mounted `nofail`, so boot does not wait for it. Without this the
 # daemon could start first and write downloads onto the SD card beneath the
 # mount point, which the 2026-10-30 boot log shows had happened ("Directory
