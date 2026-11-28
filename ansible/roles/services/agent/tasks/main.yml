@@ -442,6 +442,21 @@
     - vault_agent_claude_token is defined
   tags: [agent, investigate]
   block:
+    # agent.env is sourced by sh, so a token with a space in it is cut there
+    # and the rest run as a command: every run then fails "not passed through
+    # sudo". A terminal-wrapped paste did exactly that (2026-11-28). Refuse the
+    # deploy instead, without printing the value.
+    - name: Refuse a malformed Claude token
+      ansible.builtin.assert:
+        that:
+          - vault_agent_claude_token is match('^sk-ant-oat01-[A-Za-z0-9_-]+$')
+        fail_msg: >-
+          vault_agent_claude_token is not one unbroken `claude setup-token`
+          value (sk-ant-oat01-…, no spaces or line breaks). Fix it with
+          ansible-vault edit.
+        quiet: true
+      no_log: true
+
     # With no watermark file the Slack watch falls back to oldest=0 and pulls
     # the last 50 messages of #home-alerts — so a fresh deploy spends Tier 2
     # budget investigating alerts that were resolved weeks ago, and the first
@@ -711,6 +726,16 @@
         - "/home/{{ primary_user }}/.local/share/opencode"
         - "/home/{{ primary_user }}/.local/state/opencode"
         - "/home/{{ primary_user }}/.cache/opencode"
+        # Found by the PER-201 acceptance sweep: OpenCode run once as root
+        # (2026-11-26) and as read_agent (2026-07-26, the first setup).
+        - /root/.config/opencode
+        - /root/.local/share/opencode
+        - /root/.local/state/opencode
+        - /root/.cache/opencode
+        - /home/read_agent/.config/opencode
+        - /home/read_agent/.local/share/opencode
+        - /home/read_agent/.local/state/opencode
+        - /home/read_agent/.cache/opencode
 
     # Deliberately a separate cron from the Tier 1 sweep rather than being
     # called by it: Tier 1 stays free, independent, and unable to be broken by

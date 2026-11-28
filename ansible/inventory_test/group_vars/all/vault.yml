@@ -20,7 +20,7 @@
 # than the wrong assumption. It is a username, not a credential.
 
 vault_infrastructure_user: "choco"
-vault_agent_claude_token: "FAKE_VAULT_AGENT_CLAUDE_TOKEN"
+vault_agent_claude_token: "sk-ant-oat01-FAKE_VAULT_AGENT_CLAUDE_TOKEN"
 vault_agent_control_ip: "10.30.40.0/24"
 vault_agent_ssh_pubkey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAzwUkF8g+nliH4mXRm3Qlslb7TioAHQlvl1w9i5XkN3 fake@testrig"
 vault_alert_token: "TTEST00000/BTEST00000/testrigfakenotarealwebhook00"
