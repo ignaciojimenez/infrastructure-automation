@@ -375,6 +375,15 @@ ha_entity_health_allowlist:
   # can come off this list and be monitored properly.
   - "media_player.cobi_tv*"
   - "remote.cobi_tv*"
+  # Plex clients (2026-11-29, PER-202). The Plex integration makes one
+  # media_player per client app, and it exists only while that app is open: the
+  # living-room TV's "Plex for Android (TV)" went `unavailable` 7 minutes before
+  # the TV itself did, and paged for 13 hours of standby. A client's
+  # availability says whether someone has the app open, not whether anything is
+  # broken; the Plex server itself is watched on cobra by check_plex.sh.
+  # Bounded on purpose: media_player only, and only "Plex for <platform>"
+  # clients, with or without an area prefix. Not `*plex*`.
+  - "media_player.*plex_plex_for_*"
   # Same class, same holding status.
   - "schedule.mon_thu_away_schedule"
   - "binary_sensor.wyze_online"

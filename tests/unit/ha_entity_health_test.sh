@@ -275,6 +275,41 @@ run "$WORK/st4.json" check 1 200 "$WORK/s4.json"
 expect_rc 3 "a non-matching allowlist excuses nothing"
 ALLOW=""
 
+# The real allowlist, read from group_vars, not a hand-copied one: PER-202's
+# Plex client must stop paging, and nothing else may start being excused.
+ALLOW=$(awk '/^ha_entity_health_allowlist:/ { f = 1; next }
+             f && /^[^ #]/ { exit }
+             f && /^  - / { sub(/^  - "?/, ""); sub(/"?[[:space:]]*$/, ""); print }' \
+        "$REPO_ROOT/ansible/inventory/group_vars/homeassistant.yml")
+if printf '%s\n' "$ALLOW" | grep -qxF 'media_player.cobi_tv*'; then
+    pass "the real allowlist was read from group_vars"
+else
+    fail "could not read ha_entity_health_allowlist from group_vars: $ALLOW"
+fi
+states "$WORK/s4p.json" \
+    media_player.living_room_plex_plex_for_android_tv_beyondtv=unavailable \
+    media_player.plex_plex_for_ios_iphone=unavailable \
+    media_player.cobi_tv=unavailable \
+    media_player.bathroom_2=unavailable \
+    sensor.living_room_plex_plex_for_android_tv_beyondtv=unavailable \
+    media_player.plexamp_kitchen=unavailable
+state "$WORK/st4p.json" \
+    media_player.living_room_plex_plex_for_android_tv_beyondtv:46800 \
+    media_player.plex_plex_for_ios_iphone:46800 \
+    media_player.cobi_tv:46800 \
+    media_player.bathroom_2:46800 \
+    sensor.living_room_plex_plex_for_android_tv_beyondtv:46800 \
+    media_player.plexamp_kitchen:46800
+run "$WORK/st4p.json" check 1 200 "$WORK/s4p.json"
+expect_rc 3 "with the real allowlist, exactly the three non-client entities page"
+expect_no_out "❌ media_player.living_room_plex_plex_for_android_tv_beyondtv" "PER-202: the TV's Plex client no longer pages"
+expect_no_out "❌ media_player.plex_plex_for_ios_iphone" "a Plex client without an area prefix is excused too"
+expect_no_out "❌ media_player.cobi_tv" "the TV itself stays excused"
+expect_out "❌ media_player.bathroom_2" "a non-Plex media_player still pages"
+expect_out "❌ sensor.living_room_plex_plex_for_android_tv_beyondtv" "the pattern is bound to media_player, not to the name"
+expect_out "❌ media_player.plexamp_kitchen" "a media_player merely named plex-something still pages"
+ALLOW=""
+
 printf '\n   ── stateless domains\n'
 
 # ------------------------------------------------------------------
