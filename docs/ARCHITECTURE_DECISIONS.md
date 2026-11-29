@@ -75,6 +75,7 @@ Simple log of key technical decisions made in this project.
 
 ## Monitoring & Observability
 
+- **check_wg re-alerts an unchanged fault daily, not on the 1 h ladder (2026-11-29)** - Its warnings only exist after 12 h down, so hourly reminders repeated news: one Mullvad outage plus one monitor fault posted 7 check_wg messages in 13 h, 5 of them reminders. `--alert-repeat-base=86400` for this check alone; a new or changed fault still pages at once. Accepted cost: a persisting CRITICAL (traffic-carrying group exhausted) also repeats only daily — its first page is immediate and the outage is visible without Slack.
 - **check_wg proves a monitor fault with DNS through the tunnel, not a guess from the handshake (2026-11-29)** - Three of seven sustained Mullvad gateway-down spells were the monitor (Quad9, F-root, K-root stopped answering ICMP through one exit). A warned gateway with a fresh handshake now gets one query for a never-asked name to Mullvad's resolver at its gateway address, through its own tunnel: an answer blames the monitor, none the relay. Monitoring that address directly was rejected: it answers ICMP only on `.1`. Monitors stay public anycast addresses, changed by hand when the check says so.
 - **Enhanced monitoring wrapper** - All checks use wrapper for heartbeats and notifications
 - **Self-healing health checks** - Scripts attempt auto-fix before alerting
