@@ -75,6 +75,7 @@ Simple log of key technical decisions made in this project.
 
 ## Monitoring & Observability
 
+- **check_wg proves a monitor fault with DNS through the tunnel, not a guess from the handshake (2026-11-29)** - Three of seven sustained Mullvad gateway-down spells were the monitor (Quad9, F-root, K-root stopped answering ICMP through one exit). A warned gateway with a fresh handshake now gets one query for a never-asked name to Mullvad's resolver at its gateway address, through its own tunnel: an answer blames the monitor, none the relay. Monitoring that address directly was rejected: it answers ICMP only on `.1`. Monitors stay public anycast addresses, changed by hand when the check says so.
 - **Enhanced monitoring wrapper** - All checks use wrapper for heartbeats and notifications
 - **Self-healing health checks** - Scripts attempt auto-fix before alerting
 - **State tracking** - Monitoring tracks issue state to avoid alert fatigue

@@ -210,7 +210,7 @@ single always-on tunnel.
 | `wg9` | `wg0_mullvad_us3` | US | up since 2026-11-20 — the tunnel handshook; its gateway was down because the monitor, Quad9 (`9.9.9.9`), stopped answering ICMP through the US exit. Monitor moved to h-root `198.97.190.53` ([finding 1](#1-wg9-mullvad-us3-is-dead-and-quad9-is-routed-through-it--resolved)) |
 | `wg10` | `wg0_mullvad_uk1` | UK | up |
 | `wg11` | `wg0_mullvad_uk2` | UK | up |
-| `wg12` | `wg0_mullvad_uk3` | UK | up |
+| `wg12` | `wg0_mullvad_uk3` | UK | up — gateway down 2026-11-28 08:30 to 11-29 15:00 while the tunnel carried traffic: K-root (`193.0.14.129`) stopped answering ICMP through the London exit (it answered via NL1). Monitor moved to F-root `192.5.5.241` on 2026-11-29 (0 % loss, 52 ms) |
 
 `wg0` carries by far the most traffic (multiple GiB), consistent with NL1 being
 the default exit; the rest sit at tens of MiB, which is roughly keepalive-only.
@@ -256,8 +256,10 @@ host) was deferred on 2026-11-25. Either way the group alarm pages.
 **Decided 2026-11-20: that fallback is accepted, on condition that it pages** — no
 kill switch. `check_wg.sh` on the firewall (every 10 min) judges each group the
 way failover does, by gateway status: CRITICAL when a group has no usable
-member, WARNING for any single Mullvad gateway down, saying whether its tunnel still handshakes (monitor fault) or not
-(tunnel dead). Forced on the live firewall with the real status doctored, before
+member, WARNING for any single Mullvad gateway down 12 h, saying which part is at fault: a stale handshake means the
+tunnel; with a fresh one, a DNS query to Mullvad's resolver at the gateway address (`10.64.0.N`, routed into
+its own `wgN`) settles it: an answer means the monitor, none means the relay (since 2026-11-29). Those
+addresses answer DNS through every live tunnel but ICMP only on `.1`, so they cannot be monitors themselves. Forced on the live firewall with the real status doctored, before
 it was deployed. Until that date it counted handshaking tunnels against
 thresholds written for four tunnels, so it stayed green until ten of twelve were
 dead: ES3 was down three days unseen.
@@ -522,7 +524,8 @@ before; none are fixed. Each was verified on the live firewall, not inferred.
 > monitor's route. The monitor is now h-root, `198.97.190.53` (10/10 replies;
 > g-root `192.112.36.4` dropped every ping), completing the set: the other
 > eleven gateways monitor root servers a–f and i–m (until 2026-11-22, when ES3
-> moved off F-root; see its row under VPN). Monitors must be unique per
+> moved off F-root, and 2026-11-29, when UK3 moved from K-root to F-root; see their
+> rows under VPN). Monitors must be unique per
 > gateway, and each gets a host route through its tunnel, so a root server is
 > the right kind: nothing here queries one directly, since Unbound forwards
 > everything to Mullvad. The old `9.9.9.9 → wg9` route outlived the change in
