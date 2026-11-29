@@ -20,8 +20,10 @@ Unattended-Upgrade::Origins-Pattern {
 {% endif %}
 {% if enable_unattended_rpi_repo | default(false) %}
 
-        // Raspberry Pi's own repo: kernel, firmware, bootloader EEPROM (flashed
-        // at the next boot by rpi-eeprom-update), AND its "+rpt" rebuilds of
+        // Raspberry Pi's own repo: kernel, firmware, the bootloader EEPROM
+        // images (rpi-eeprom-update flashes at boot only when the current one is
+        // older than Raspberry Pi's declared minimum; PER-200 saw it skip a newer
+        // image on hifipi, "current >= min"), AND its "+rpt" rebuilds of
         // Debian packages — openssl, mesa, pipewire, wireless firmware. It
         // publishes no separate security label, so this is all of it or none.
         // A kernel sets reboot-required, so Automatic-Reboot below applies it.
