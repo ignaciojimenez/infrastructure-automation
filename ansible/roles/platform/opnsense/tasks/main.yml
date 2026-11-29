@@ -139,7 +139,7 @@
     minute: "{{ item.minute }}"
     hour: "{{ item.hour | default('*') }}"
     user: "{{ infrastructure_user }}"
-    job: "/usr/local/bin/bash {{ scripts_dir }}/enhanced_monitoring_wrapper --heartbeat-interval={{ item.heartbeat | default('daily') }} --monitoring-name={{ item.monitoring_name }} {{ logging_token }} {{ alert_token }} {{ scripts_dir }}/monitoring/{{ item.script }}"
+    job: "/usr/local/bin/bash {{ scripts_dir }}/enhanced_monitoring_wrapper --heartbeat-interval={{ item.heartbeat | default('daily') }} --monitoring-name={{ item.monitoring_name }}{{ (' ' ~ item.wrapper_args) if item.wrapper_args is defined else '' }} {{ logging_token }} {{ alert_token }} {{ scripts_dir }}/monitoring/{{ item.script }}"
     state: present
   loop:
     - name: "OPNsense CrowdSec check"
@@ -158,10 +158,15 @@
       heartbeat: "daily"
       monitoring_name: "opnsense_gateway"
       script: "check_gateway.sh"
+    # check_wg only warns about a gateway down 12 h, so the wrapper's default
+    # ladder (1 h, 2 h, 4 h ... 24 h) re-sent news that cannot change within the
+    # hour: 2026-11-28/29 paged 7 times for two faults. Daily from the first
+    # repeat; a new or changed fault still pages at once (2026-11-29).
     - name: "OPNsense WireGuard check"
       minute: "*/10"
       heartbeat: "daily"
       monitoring_name: "opnsense_wg"
+      wrapper_args: "--alert-repeat-base=86400"
       script: "check_wg.sh"
     - name: "OPNsense DNS health check"
       minute: "*/5"
