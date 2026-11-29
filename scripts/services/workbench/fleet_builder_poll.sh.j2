@@ -175,6 +175,7 @@ handback() {
     printf '%s\n' "$2" > "$_job/kind"
     {
         if is_gated "$_ref"; then
+            echo "the Tier 2 plan did not pass the Build check" > "$_job/title"
             printf 'The builder is handing **%s** back to a human without trying: the Tier 2 plan is a repo change, but its Build spec did not pass the check.\n\n' "$_ref"
         else
             printf 'The builder is handing **%s** back to a human: no change was produced that passed the unit tests and the rig.\n\n' "$_ref"

@@ -104,3 +104,19 @@ ha_primary_person_display: "Choco"
 ha_secondary_person: "{{ vault_ha_secondary_person }}"
 ha_secondary_person_display: "{{ vault_ha_secondary_person_display }}"
 ha_primary_presence_sensor: "binary_sensor.choco_presence"
+
+# ============================================================================
+# What the unattended builder may change (workbench-lxc) — one rule, read by the
+# builder's harness (fleet_builder_run.sh) and by agent-lxc's Build check
+# (investigate.sh), so a plan is handed back for a path before an attempt is
+# spent on it. It lives in this file because the builder may never change it.
+#
+# A path is forbidden when it matches ..._always, or matches ..._unless and
+# not ..._allowed. Per-function group_vars (thresholds, allowlists, grace
+# windows) are allowed: config faults are fixed there. Not this directory
+# (the fleet-wide SSH and backup keys), agent.yml (the observer's own access),
+# workbench.yml (the builder's own), the vault, hosts.yml or the rig inventory.
+# ============================================================================
+builder_paths_forbidden_always: '(^|/)vault[^/]*\.yml$|^\.github/|^scripts/ci/|^docs/local/|^ansible/inventory/group_vars/(agent|workbench)\.yml$'
+builder_paths_forbidden_unless: '^ansible/inventory'
+builder_paths_allowed: '^ansible/inventory/group_vars/[a-z0-9_-]+\.yml$'

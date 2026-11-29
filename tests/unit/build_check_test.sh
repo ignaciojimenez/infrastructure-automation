@@ -13,6 +13,8 @@
 # What it pins:
 #   * a complete, high-confidence spec whose paths exist is stamped "passed";
 #   * each way a spec fails is named in the stamp, and several are all named;
+#   * a path the builder may not change is refused, with the real rule from
+#     group_vars/all/main.yml (tests/lib/render_j2.py reads it from there);
 #   * a Build check or Repo commit line the model wrote is deleted, wherever
 #     it is, so the poller only ever reads the script's;
 #   * a plan that is not a repo change is stamped n/a.
@@ -71,8 +73,10 @@ printf 'CLAUDE_CODE_OAUTH_TOKEN=test\nAGENT_SLACK_ALERT=ALERTHOOK\nAGENT_SLACK_L
 gitq() { git -c user.name=test -c user.email=test@example.invalid -c init.defaultBranch=main "$@"; }
 gitq init -q --bare "$WORK/origin.git"
 gitq clone -q "$WORK/origin.git" "$WORK/seed" 2>/dev/null
-mkdir -p "$WORK/seed/scripts/common" "$WORK/seed/tests/unit"
+mkdir -p "$WORK/seed/scripts/common" "$WORK/seed/tests/unit" "$WORK/seed/ansible/inventory/group_vars/all"
 echo check > "$WORK/seed/scripts/common/check_x.sh.j2"
+for f in homeassistant.yml agent.yml all/main.yml; do echo "x: 1" > "$WORK/seed/ansible/inventory/group_vars/$f"; done
+echo "all: {}" > "$WORK/seed/ansible/inventory/hosts.yml"
 echo test > "$WORK/seed/tests/unit/other_test.sh"
 gitq -C "$WORK/seed" add -A && gitq -C "$WORK/seed" commit -qm one &&
     gitq -C "$WORK/seed" push -q origin HEAD:main 2>/dev/null
@@ -166,6 +170,20 @@ check "a path climbing out of the clone" "failed — \`scripts/../../etc/passwd\
 check "a new file in a directory that does not exist" \
     "failed — \`nowhere/check_x_test.sh\` is new, but \`nowhere\` does not exist at $SHA" \
     's|`tests/unit/check_x_test.sh`|`nowhere/check_x_test.sh`|'
+check "a function's own group_vars file passes: config faults are fixed there" passed \
+    's|`scripts/common/check_x.sh.j2`|`ansible/inventory/group_vars/homeassistant.yml`|'
+check "group_vars/all/ is refused, though it exists" \
+    "failed — \`ansible/inventory/group_vars/all/main.yml\` is a path the builder may not change" \
+    's|`scripts/common/check_x.sh.j2`|`ansible/inventory/group_vars/all/main.yml`|'
+check "agent.yml is refused" \
+    "failed — \`ansible/inventory/group_vars/agent.yml\` is a path the builder may not change" \
+    's|`scripts/common/check_x.sh.j2`|`ansible/inventory/group_vars/agent.yml`|'
+check "the host inventory is refused" \
+    "failed — \`ansible/inventory/hosts.yml\` is a path the builder may not change" \
+    's|`scripts/common/check_x.sh.j2`|`ansible/inventory/hosts.yml`|'
+check "a new CI workflow is refused before the directory check" \
+    "failed — \`.github/workflows/x.yml\` is a path the builder may not change" \
+    's|`tests/unit/check_x_test.sh` (new)|`.github/workflows/x.yml` (new)|'
 check "Change with no path in backticks" "failed — Change names no path in backticks" \
     's/^- \*\*Change:\*\*.*/- **Change:** the check script/'
 check "deployed code that differs from the repo" \

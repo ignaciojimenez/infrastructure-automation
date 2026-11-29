@@ -261,6 +261,7 @@ workbench   :17 fleet-builder.timer (root): oldest ready Todo issue, agent/fleet
               -> (a fault) its new tests fail on main -> CI lint -> rig_loop.sh
               -> draft PR "fix(fleet#<n>): …"   or, after 2 failures / a decline / 2 kills,
                  draft PR "[hand-back] fleet#<n>: …" (an empty commit; reasons + last diff in the body)
+              -> either way, a review request to Ignacio: that is what tells him
 agent-lxc   :57 filer: comments that PR on the issue, once; and once more if the fix
                 merged 6 h ago and the finding is still there
 ```
@@ -321,8 +322,28 @@ those becomes readable, **or missing**: a check that a missing file is
 issue, 2 attempts per UTC day, 100 changed lines outside `tests/` and 400 inside it
 (counted apart since 2026-10-14: a test is the proof, and PER-131's 7-line fix
 came with a 95-line test that the old single limit of 60 refused), no vault, CI (`.github/`,
-`scripts/ci/`), inventory or `docs/local/` paths, $10 (an API-equivalent estimate, not a
+`scripts/ci/`), inventory or `docs/local/` paths except a function's own
+`ansible/inventory/group_vars/<function>.yml` (see below), $10 (an API-equivalent estimate, not a
 charge) and 30 min per model run. Nothing merges: the machine account cannot push to `main`.
+
+**What the builder may change in the inventory (2026-11-29).** Config faults
+(thresholds, allowlists, grace windows) are fixed in per-function
+`group_vars`, and PER-202's was one: with the whole inventory forbidden, that
+class could only ever be handed back. Now `group_vars/<function>.yml` is
+allowed. Still forbidden: `group_vars/all/` (the SSH key every host trusts for
+the observer, and the backup encryption key), `agent.yml` (the observer's own
+access), `workbench.yml` (the builder's own), any vault file, `hosts.yml` and
+the rig's inventory. The rule is three regular expressions in
+`group_vars/all/main.yml`, a file the builder cannot change, read by this
+harness and by agent-lxc's Build check, which hands a plan back before an
+attempt is spent on such a path.
+
+**Every PR asks Ignacio to review it (2026-11-29).** Until then no builder PR
+requested anyone, and the repo was not watched, so GitHub told nobody a PR
+existed: PR #45 sat 12 days. The harness now requests a review from
+`builder_pr_reviewer` (the repo owner) on every PR it opens or reuses, fix or
+hand-back, and checks GitHub's answer lists him; if not, the run fails and the
+poller retries it, so an unannounced PR is never counted as finished.
 
 **A fault's new tests must fail on main (2026-11-28).** Green tests prove a
 change agrees with its own tests, not that the tests exercise the fault: PRs
@@ -350,7 +371,7 @@ writes under that name is deleted first):
 
 | Build check | when | the poller |
 |---|---|---|
-| `passed` | every field filled; Confidence `high`; each Change path exists at that commit, or is `(new)` in a directory that does; Deployed matches repo is not `no` | attempts it |
+| `passed` | every field filled; Confidence `high`; each Change path is one the builder may change, and exists at that commit or is `(new)` in a directory that does; Deployed matches repo is not `no` | attempts it |
 | `failed — <reasons>` | any of those fails, or there was no clone | hands it back at once with the reasons; no attempt is spent |
 | `n/a (Action: …)` | the plan is not a repo change | waits: the plan comment tells a person what to do, and a later plan may say repo-change |
 

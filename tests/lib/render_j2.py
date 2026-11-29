@@ -20,6 +20,11 @@ Jinja these templates actually use:
     ``default([])`` means and is itself worth being able to test.
   * ``{% raw %}…{% endraw %}`` — emitted verbatim, tags dropped. A template
     that ships Home Assistant Jinja to HA's own template API needs it.
+  * A ``{{ name }}`` not supplied as an argument falls back to
+    ``ansible/inventory/group_vars/all/main.yml``, but only for a line of the
+    form ``name: '<literal>'``: a single-quoted string with no Jinja in it. So
+    a rule kept there (the builder's forbidden paths) is tested as written,
+    not as a copy in each test. Anything else still has to be an argument.
 
 Anything left unrendered is a hard error rather than a silent pass. That is the
 point: when a template grows a construct this does not understand, the test
@@ -30,12 +35,26 @@ import re
 import sys
 
 
+def shared_literals() -> dict:
+    """name -> value for each `name: '<literal>'` line of group_vars/all."""
+    import os
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..",
+                        "ansible", "inventory", "group_vars", "all", "main.yml")
+    out = {}
+    for line in open(path):
+        m = re.match(r"^([a-z_0-9]+): '([^']*)'\s*$", line)
+        if m and "{" not in m.group(2):
+            out[m.group(1)] = m.group(2)
+    return out
+
+
 def main() -> int:
     if len(sys.argv) < 3:
         sys.exit(__doc__)
 
     template, out = sys.argv[1], sys.argv[2]
     values = dict(a.split("=", 1) for a in sys.argv[3:])
+    shared = shared_literals()
     fleet = [
         {"name": e.split(":")[0], "kind": e.split(":")[1]}
         for e in values.pop("agent_fleet_hosts", "").split(",")
@@ -59,6 +78,8 @@ def main() -> int:
             key = m.group(1).strip()
             if key in ctx:
                 return str(ctx[key])
+            if key in shared:
+                return shared[key]
             sys.exit("render_j2: no value supplied for {{ %s }}" % key)
 
         return re.sub(r"\{\{\s*([a-z_0-9.]+?)\s*\}\}", one, text)

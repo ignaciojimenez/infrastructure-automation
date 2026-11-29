@@ -49,6 +49,11 @@ CLAUDE_SETTINGS="{{ agent_claude_settings_file }}"
 CLAUDE_PROMPT="{{ agent_claude_prompt_file }}"
 # The repo clone the model reads; the launcher runs it there.
 REPO_DIR="{{ agent_repo_dir }}"
+# The paths the builder may not change (group_vars/all/main.yml): the Build
+# check refuses a spec that names one, rather than spend an attempt on it.
+PATHS_ALWAYS='{{ builder_paths_forbidden_always }}'
+PATHS_UNLESS='{{ builder_paths_forbidden_unless }}'
+PATHS_ALLOWED='{{ builder_paths_allowed }}'
 
 # Slack watch
 SLACK_CHANNEL="{{ agent_slack_channel }}"
@@ -419,7 +424,8 @@ repo_context() {
 #   - Deployed matches repo is not "no": when the host runs other code than the
 #     repo, the fix may be a deploy, and a code change would be built blind;
 #   - Change names at least one path in backticks, and each one is relative,
-#     exists at REPO_COMMIT, or is marked "(new)" in a directory that does.
+#     one the builder may change, and exists at REPO_COMMIT or is marked
+#     "(new)" in a directory that does.
 #
 # A spec can pass and still be wrong; this stops the ones that are visibly
 # incomplete or name code that is not there, which is how Tier 2's plans
@@ -466,6 +472,11 @@ build_check() {
             case "$_bc_p" in
                 /*|*..*|'~'*) bc_no "\`$_bc_p\` is not a path in the repo"; continue ;;
             esac
+            if printf '%s\n' "$_bc_p" | grep -qE "$PATHS_ALWAYS" ||
+                { printf '%s\n' "$_bc_p" | grep -qE "$PATHS_UNLESS" && ! printf '%s\n' "$_bc_p" | grep -qE "$PATHS_ALLOWED"; }; then
+                bc_no "\`$_bc_p\` is a path the builder may not change"
+                continue
+            fi
             git -C "$REPO_DIR" cat-file -e "$REPO_COMMIT:$_bc_p" 2>/dev/null && continue
             _bc_d=$(dirname "$_bc_p")
             if [ "$_bc_kind" != new ]; then

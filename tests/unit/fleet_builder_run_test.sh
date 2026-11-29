@@ -18,7 +18,7 @@ set -u
 
 CDPATH=''
 REPO_ROOT=$(cd -- "$(dirname -- "$0")/../.." && pwd)
-TEMPLATE="$REPO_ROOT/scripts/services/workbench/fleet_builder_run.sh.j2"
+TEMPLATE=${TEMPLATE:-"$REPO_ROOT/scripts/services/workbench/fleet_builder_run.sh.j2"}
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 SH=${SH:-sh}
@@ -117,6 +117,15 @@ case "$FAKE_CLAUDE" in
                mkdir -p tests/unit; seq 1 500 > tests/unit/check_x_test.sh
                echo hugetest > .builder/subject ;;
     forbidden) mkdir -p ansible/inventory/group_vars/all; echo x > ansible/inventory/group_vars/all/vault.yml ;;
+    gv_all)    mkdir -p ansible/inventory/group_vars/all; echo "x: 1" > ansible/inventory/group_vars/all/main.yml ;;
+    gv_agent)  mkdir -p ansible/inventory/group_vars; echo "x: 1" > ansible/inventory/group_vars/agent.yml ;;
+    gv_bench)  mkdir -p ansible/inventory/group_vars; echo "x: 1" > ansible/inventory/group_vars/workbench.yml ;;
+    gv_vault)  mkdir -p ansible/inventory/group_vars; echo "x: 1" > ansible/inventory/group_vars/vault_media.yml ;;
+    gv_hosts)  mkdir -p ansible/inventory; echo "all: {}" > ansible/inventory/hosts.yml ;;
+    rig_inv)   mkdir -p ansible/inventory_test; echo "all: {}" > ansible/inventory_test/hosts.yml ;;
+    groupvars) printf '#!/bin/sh\necho "threshold=$((90 + 10))"\n' > scripts/check_x.sh; addtest good
+               mkdir -p ansible/inventory/group_vars; echo "check_x_grace: 900" > ansible/inventory/group_vars/homeassistant.yml
+               echo "fix the threshold, and its grace in group_vars" > .builder/subject ;;
     breaks)    echo BROKEN >> scripts/check_x.sh; echo breaks > .builder/subject ;;
     lintbad)   printf '#!/bin/sh\necho "threshold=$((90 + 10))"\n' > scripts/check_x.sh; addtest good
                sed -i.bak '2i\
@@ -156,7 +165,17 @@ case "$1 $2" in
                  while [ $# -gt 0 ]; do [ "$1" = --body-file ] && cp "$2" "$STUB_DIR/gh.body"; shift; done
                  echo "https://github.com/o/r/pull/42" ;;
     "pr edit") printf '%s\n' "$*" > "$STUB_DIR/gh.edit" ;;
-    "api -X")  [ -n "${GH_EDIT_FAIL:-}" ] && { echo "HTTP 403: Resource not accessible" >&2; exit 1; }
+    "api -X")  case "$*" in
+                   *requested_reviewers*)
+                       printf '%s\n' "$*" >> "$STUB_DIR/gh.review"
+                       [ -n "${GH_REVIEW_FAIL:-}" ] && { echo "HTTP 422: Reviews may only be requested from collaborators" >&2; exit 1; }
+                       r=$(printf '%s\n' "$*" | sed -n 's/.*reviewers\[\]=\([^ ]*\).*/\1/p')
+                       [ -z "${GH_REVIEW_EMPTY:-}" ] || r=""
+                       if [ -n "$r" ]; then printf '{"requested_reviewers":[{"login":"%s"}]}\n' "$r"
+                       else echo '{"requested_reviewers":[]}'; fi
+                       exit 0 ;;
+               esac
+               [ -n "${GH_EDIT_FAIL:-}" ] && { echo "HTTP 403: Resource not accessible" >&2; exit 1; }
                printf '%s\n' "$*" > "$STUB_DIR/gh.api"
                while [ $# -gt 0 ]; do [ "$1" = --input ] && cp "$2" "$STUB_DIR/gh.api.json"; shift; done ;;
 esac
@@ -178,7 +197,8 @@ python3 "$REPO_ROOT/tests/lib/render_j2.py" "$TEMPLATE" "$WORK/run.sh" \
     builder_max_diff_lines=60 \
     builder_max_test_lines=300 \
     builder_git_name=ignaciojimenez-builder \
-    builder_git_email=builder@example.invalid || exit 1
+    builder_git_email=builder@example.invalid \
+    builder_pr_reviewer=ignaciojimenez || exit 1
 
 export STUB_DIR="$WORK/stub" STUB_LOG="$WORK/stub/log" FLEET_BUILDER_RIG_LOOP="$WORK/rig.sh"
 export STUB_FIXTURES="$WORK/fixtures"
@@ -304,6 +324,18 @@ check_fail() {
 check_fail PER-952 nothing "changed nothing and did not decline" "no change and no decline"
 check_fail PER-953 big "the limit is 60" "a diff over the line limit"
 check_fail PER-954 forbidden "may not change" "a change to a vault file"
+check_fail PER-873 gv_all "may not change: ansible/inventory/group_vars/all/main.yml" "group_vars/all/: the fleet-wide keys"
+check_fail PER-874 gv_agent "may not change: ansible/inventory/group_vars/agent.yml" "group_vars/agent.yml: the observer's own access"
+check_fail PER-879 gv_bench "may not change: ansible/inventory/group_vars/workbench.yml" "group_vars/workbench.yml: the builder's own"
+check_fail PER-875 gv_vault "may not change: ansible/inventory/group_vars/vault_media.yml" "a vault file among the per-function group_vars"
+check_fail PER-876 gv_hosts "may not change: ansible/inventory/hosts.yml" "the host inventory"
+check_fail PER-877 rig_inv "may not change: ansible/inventory_test/hosts.yml" "the rig's own inventory"
+attempt PER-878 1 groupvars
+if [ "$RC" -eq 0 ] && branch_files PER-878 | grep -qx 'ansible/inventory/group_vars/homeassistant.yml'; then
+    pass "a function's own group_vars file may change: that is where config faults are fixed"
+else
+    fail "group_vars/<function>.yml: rc=$RC reason=$(cat "$JOB/reason" 2>/dev/null) err=$(cat "$WORK/err")"
+fi
 check_fail PER-955 breaks "unit tests failed" "unit tests that fail"
 if grep -q "FAILED: check_x" "$JOB/failure.md"; then pass "failure.md carries the test output for the next attempt"; else fail "failure.md: $(cat "$JOB/failure.md")"; fi
 check_fail PER-956 crash "model run failed" "the model run itself failing"
@@ -395,6 +427,32 @@ else
     fail "retry: rc=$RC $(cat "$WORK/err")"
 fi
 
+printf '\n── Every PR asks its reviewer, so GitHub tells them it exists\n'
+
+attempt PER-870 1 fix
+if [ "$RC" -eq 0 ] && [ "$(cat "$STUB_DIR/gh.review")" = "api -X POST repos/{owner}/{repo}/pulls/42/requested_reviewers -f reviewers[]=ignaciojimenez" ]; then
+    pass "a new fix PR requests a review from builder_pr_reviewer"
+else
+    fail "review request: rc=$RC $(cat "$STUB_DIR/gh.review" 2>&1)"
+fi
+GH_REVIEW_FAIL=1; export GH_REVIEW_FAIL
+attempt PER-871 1 fix
+unset GH_REVIEW_FAIL
+if [ "$RC" -eq 3 ] && grep -q "requesting a review from ignaciojimenez failed" "$JOB/reason" &&
+   ! grep -q '^PR ' "$WORK/out"; then
+    pass "a review request GitHub refuses fails the attempt: an unannounced PR is not finished"
+else
+    fail "refused review request: rc=$RC reason=$(cat "$JOB/reason" 2>/dev/null) out=$(cat "$WORK/out")"
+fi
+GH_REVIEW_EMPTY=1; export GH_REVIEW_EMPTY
+attempt PER-872 1 fix
+unset GH_REVIEW_EMPTY
+if [ "$RC" -eq 3 ] && grep -q "requesting a review from ignaciojimenez failed" "$JOB/reason"; then
+    pass "a 200 that does not list the reviewer fails it too: the request is checked, not assumed"
+else
+    fail "unrecorded review request: rc=$RC reason=$(cat "$JOB/reason" 2>/dev/null)"
+fi
+
 printf '\n── Hand-back: an empty draft PR that says why\n'
 
 rm -rf "$STUB_DIR"; mkdir -p "$STUB_DIR"
@@ -411,6 +469,39 @@ if [ "$RC" -eq 0 ] && grep -q '\[hand-back\] fleet#953' "$STUB_DIR/gh.create" &&
     pass "[hand-back] draft PR: no file changes, reasons and the last diff in the body"
 else
     fail "hand-back: rc=$RC $(cat "$WORK/err") / $(cat "$STUB_DIR/gh.create" 2>/dev/null)"
+fi
+
+if grep -q "pulls/42/requested_reviewers -f reviewers\[\]=ignaciojimenez" "$STUB_DIR/gh.review" 2>/dev/null; then
+    pass "a hand-back PR requests the review too: someone has to own it"
+else
+    fail "hand-back review: $(cat "$STUB_DIR/gh.review" 2>&1)"
+fi
+
+rm -rf "$STUB_DIR"; mkdir -p "$STUB_DIR"
+HB="$WORK/jobs/PER-880-handback"
+mkdir -p "$HB"
+echo fault > "$HB/kind"
+echo "the Tier 2 plan did not pass the Build check" > "$HB/title"
+printf 'Handing back PER-880 without trying.\n\n- Build check: failed — confidence is medium, not high\n' > "$HB/handback.md"
+HOME="$WORK/home" PATH="$WORK/bin:$PATH" "$SH" "$WORK/run.sh" handback PER-880 "$HB" > "$WORK/out" 2> "$WORK/err"
+RC=$?
+if [ "$RC" -eq 0 ] && grep -q -- '--title \[hand-back\] fleet#880: the Tier 2 plan did not pass the Build check --body-file' "$STUB_DIR/gh.create"; then
+    pass "a gated hand-back's title says the plan failed the Build check, not that tests failed"
+else
+    fail "gated hand-back title: rc=$RC $(cat "$STUB_DIR/gh.create" 2>&1)"
+fi
+
+rm -rf "$STUB_DIR"; mkdir -p "$STUB_DIR"
+HB="$WORK/jobs/PER-881-handback"
+mkdir -p "$HB"
+echo fault > "$HB/kind"
+printf 'Handing back PER-881.\n' > "$HB/handback.md"
+GH_REVIEW_FAIL=1 HOME="$WORK/home" PATH="$WORK/bin:$PATH" "$SH" "$WORK/run.sh" handback PER-881 "$HB" > "$WORK/out" 2> "$WORK/err"
+RC=$?
+if [ "$RC" -ne 0 ] && grep -q "requesting a review from ignaciojimenez failed" "$WORK/err" && ! grep -q '^PR ' "$WORK/out"; then
+    pass "a hand-back whose review request fails exits non-zero, so the poller retries it"
+else
+    fail "hand-back review failure: rc=$RC out=$(cat "$WORK/out") err=$(cat "$WORK/err")"
 fi
 
 printf '\n── A PR already open on the branch is reused, not duplicated\n'
@@ -432,6 +523,11 @@ if grep -q -- "-X PATCH repos/{owner}/{repo}/pulls/77 --input" "$STUB_DIR/gh.api
     pass "the reused PR gets this run's title and body, through the REST API"
 else
     fail "PR edit: $(cat "$STUB_DIR/gh.api" 2>/dev/null) $(head -c 300 "$STUB_DIR/gh.api.json" 2>/dev/null)"
+fi
+if grep -q "pulls/77/requested_reviewers" "$STUB_DIR/gh.review" 2>/dev/null; then
+    pass "the reused PR is asked for review again, with its new content"
+else
+    fail "reused PR review: $(cat "$STUB_DIR/gh.review" 2>&1)"
 fi
 
 rm -rf "$STUB_DIR"; mkdir -p "$STUB_DIR"; : > "$STUB_LOG"

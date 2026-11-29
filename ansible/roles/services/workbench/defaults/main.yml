@@ -254,6 +254,9 @@ builder_claude_timeout_seconds: 1800
 builder_rig_timeout_seconds: 2700
 
 builder_repo_url: "https://github.com/{{ gh_profile }}/infrastructure-automation.git"
+# Asked to review every builder PR, fix or hand-back, which is what notifies
+# them: the repo owner, who signs every merge.
+builder_pr_reviewer: "{{ gh_profile }}"
 builder_clone_dir: "{{ builder_run_home }}/repo"
 builder_worktrees_dir: "{{ builder_run_home }}/worktrees"
 builder_claude_bin: "{{ builder_run_home }}/.local/bin/claude"
