@@ -169,6 +169,11 @@ check**; a spec that fails is handed back to a human and nothing is built:
 - each **Change** path in backticks, relative to the clone, and present at
   the commit the prompt names, or followed by `(new)` in a directory that
   exists. Paths you saw with Glob, not deployed paths like `~/.scripts/x.sh`;
+- each **Change** path one the builder may change. It may not touch the
+  vault, `.github/`, `scripts/ci/`, `docs/local/`, or the inventory, except a
+  function's own `ansible/inventory/group_vars/<function>.yml` (never
+  `group_vars/all/`, `agent.yml` or `workbench.yml`). A fix that needs one of
+  those is a human's: say so, and the check hands it back;
 - **Deployed matches repo** not `no`: when the host runs other code than the
   repo, the change you would ask for is built on code that is not running.
 

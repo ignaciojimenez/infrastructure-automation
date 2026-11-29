@@ -238,7 +238,8 @@ Tuning levers if you want it cheaper: raise `agent_incident_quiet_hours` or
   Probe targets were chosen so a broken boundary would have leaked nothing secret. Not yet
   seen: a real investigation using the clone.
 - **The Build check (2026-11-28).** A repo-change plan carries a `## Build spec`, and
-  `investigate.sh` checks it against the clone at **Repo commit**, then stamps **Build check**:
+  `investigate.sh` checks it against the clone at **Repo commit**, and against the paths the
+  builder may change (`builder_paths_*` in `group_vars/all/main.yml`), then stamps **Build check**:
   `passed`, `failed — <reasons>`, or `n/a (Action: …)`. It deletes any **Build check** or
   **Repo commit** line the model wrote first, because the builder's poller attempts a fault
   only on `passed` (WORKBENCH.md). The run log records the verdict as `Build check: …`.
