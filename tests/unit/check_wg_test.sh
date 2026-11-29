@@ -51,13 +51,28 @@ case "\${2:-}" in
     *) awk -v i="\$2" '\$1 == i {print \$2 "\t" \$3}' "$WORK/hs" ;;
 esac
 EOF
-chmod +x "$WORK/bin/pluginctl" "$WORK/bin/wg"
+# drill answers per address from $WORK/dns ("<addr> NXDOMAIN|NOERROR|SERVFAIL|hang");
+# an address not listed fails the way a dead tunnel does on the firewall
+# (captured 2026-11-29 through wg4). Every call is logged to $WORK/drill.log.
+cat > "$WORK/bin/drill" <<EOF
+#!/bin/sh
+echo "\$*" >> "$WORK/drill.log"
+mode=\$(awk -v a="\${1#@}" '\$1 == a {print \$2}' "$WORK/dns" 2>/dev/null)
+case "\$mode" in
+    hang) sleep 5 ;;
+    [A-Z]*) echo ";; ->>HEADER<<- opcode: QUERY, rcode: \$mode, id: 6820"; exit 0 ;;
+esac
+echo "Error: error sending query: Could not send or receive, because of network error"
+exit 1
+EOF
+chmod +x "$WORK/bin/pluginctl" "$WORK/bin/wg" "$WORK/bin/drill"
+: > "$WORK/dns"
 
-# name:optN:wgN:monitor
-GWS="NL1:opt8:wg0:198.41.0.4 NL2:opt9:wg2:199.9.14.201 NL3:opt6:wg3:192.33.4.12
-ES1:opt10:wg4:199.7.91.13 ES2:opt11:wg5:192.203.230.10 ES3:opt12:wg6:192.5.5.241
-US1:opt13:wg7:199.7.83.42 US2:opt14:wg8:202.12.27.33 US3:opt15:wg9:198.97.190.53
-UK1:opt16:wg10:192.36.148.17 UK2:opt17:wg11:192.58.128.30 UK3:opt18:wg12:193.0.14.129"
+# name:optN:wgN:monitor:gateway address (as on the firewall, 2026-11-29)
+GWS="NL1:opt8:wg0:198.41.0.4:10.64.0.1 NL2:opt9:wg2:199.9.14.201:10.64.0.2 NL3:opt6:wg3:192.33.4.12:10.64.0.3
+ES1:opt10:wg4:199.7.91.13:10.64.0.4 ES2:opt11:wg5:192.203.230.10:10.64.0.5 ES3:opt12:wg6:192.5.5.241:10.64.0.6
+US1:opt13:wg7:199.7.83.42:10.64.0.7 US2:opt14:wg8:202.12.27.33:10.64.0.8 US3:opt15:wg9:198.97.190.53:10.64.0.9
+UK1:opt16:wg10:192.36.148.17:10.64.0.10 UK2:opt17:wg11:192.58.128.30:10.64.0.11 UK3:opt18:wg12:193.0.14.129:10.64.0.12"
 
 # config <nl_group_trigger> [group with an enabled rule ... | none]
 # Without groups, only Mullvad_failover_nl's rule is enabled, as on the firewall.
@@ -66,16 +81,16 @@ config() {
     enabled=${*:-Mullvad_failover_nl}
     {
         echo '<opnsense><interfaces><wan><if>vlan0.300</if></wan><opt7><if>wg1</if></opt7>'
-        for g in $GWS; do IFS=: read -r n o d m <<E
+        for g in $GWS; do IFS=: read -r n o d m a <<E
 $g
 E
             echo "<$o><if>$d</if></$o>"
         done
         echo '</interfaces><gateways>'
-        for g in $GWS; do IFS=: read -r n o d m <<E
+        for g in $GWS; do IFS=: read -r n o d m a <<E
 $g
 E
-            echo "<gateway_item><name>WG_MULLVAD_GW_$n</name><interface>$o</interface><monitor>$m</monitor><disabled>0</disabled></gateway_item>"
+            echo "<gateway_item><name>WG_MULLVAD_GW_$n</name><interface>$o</interface><monitor>$m</monitor><gateway>$a</gateway><disabled>0</disabled></gateway_item>"
         done
         echo '<gateway_item><name>ETH2_WAN_DHCP</name><interface>wan</interface><disabled>0</disabled></gateway_item>'
         echo "<gateway_group><name>Mullvad_failover_nl</name><item2>WG_MULLVAD_GW_NL2</item2><item3>WG_MULLVAD_GW_NL3</item3><item4>WG_MULLVAD_GW_UK3</item4><item5>WG_MULLVAD_GW_ES1</item5><item>WG_MULLVAD_GW_NL1</item><trigger>$trigger</trigger></gateway_group>"
@@ -141,7 +156,7 @@ expect_out "OK: 12/12 Mullvad gateways up" "says so and counts them"
 expect_out "groups carrying traffic: Mullvad_failover_nl" "and names the group a rule routes to"
 
 # ── B. ES3, 2026-11-17: tunnel dead, one of twelve ───────────────────────────
-status ES3=down; handshakes wg6=164689
+status ES3=down; handshakes wg6=164689; : > "$WORK/drill.log"
 fresh
 expect_rc 0 "a gateway just gone down does not warn yet"
 expect_out "down under 12 h, not warned yet: WG_MULLVAD_GW_ES3 (0 min)" "but is listed"
@@ -157,12 +172,40 @@ expect_out "11/12 Mullvad gateways up" "counts what is left"
 status ES3=down; handshakes wg6=never
 held 43200
 expect_out "tunnel wg6 has not handshaken since boot" "a never-handshaken tunnel is called dead"
+if [ -s "$WORK/drill.log" ]; then fail "a dead tunnel was probed: $(cat "$WORK/drill.log")"; else pass "a stale or missing handshake is proof enough: no DNS query"; fi
 
-# ── C. US3, 2026-11-20: monitor dead, tunnel fine ────────────────────────────
-status US3=down; handshakes
+# ── C. US3, 2026-11-20 and UK3, 2026-11-28: monitor dead, tunnel fine ────────
+status US3=down; handshakes; echo "10.64.0.9 NXDOMAIN" > "$WORK/dns"; : > "$WORK/drill.log"
 held 43200
 expect_rc 1 "a down gateway on a live tunnel still warns"
-expect_out "tunnel wg9 still handshakes (30 s ago), so the monitor is the likelier fault" "points at the monitor when the tunnel handshakes"
+expect_out "tunnel wg9 carries traffic (Mullvad's resolver 10.64.0.9 answered a fresh query through it), so the monitor is the fault" "proves the monitor at fault when DNS answers through the tunnel"
+if grep -q '^@10\.64\.0\.9 check-wg-.*-wg9\.mullvad\.net A$' "$WORK/drill.log"; then pass "asks the gateway's own address, for a name made for this run"; else fail "drill was not asked as expected: $(cat "$WORK/drill.log")"; fi
+if [ "$(wc -l < "$WORK/drill.log")" -eq 1 ]; then pass "and only for the warned gateway, not while it was under 12 h"; else fail "drill ran $(wc -l < "$WORK/drill.log") times"; fi
+a=$(sed -n 1p "$WORK/drill.log"); run; b=$(sed -n 2p "$WORK/drill.log")
+if [ -n "$b" ] && [ "$a" != "$b" ]; then pass "a later run asks a different name, so no cache can answer it"; else fail "the name repeated: [$a] [$b]"; fi
+m1=$(printf '%s\n' "$OUT" | grep -F '❌' | sed 's/[0-9][0-9]*/#/g')
+case "$m1" in *"the monitor is the fault"*) ;; *) fail "the signature baseline is not a monitor verdict: $m1" ;; esac
+echo "10.64.0.9 NOERROR" > "$WORK/dns"; run
+m2=$(printf '%s\n' "$OUT" | grep -F '❌' | sed 's/[0-9][0-9]*/#/g')
+if [ "$m1" = "$m2" ]; then pass "NOERROR reads like NXDOMAIN, so the signature does not move"; else fail "signature moved: [$m1] vs [$m2]"; fi
+
+echo "10.64.0.9 SERVFAIL" > "$WORK/dns"; held 43200
+expect_out "so the monitor is the fault" "any rcode is an answer through the tunnel"
+
+: > "$WORK/dns"; held 43200
+expect_rc 1 "a handshaking tunnel that carries nothing warns"
+expect_out "tunnel wg9 handshakes (30 s ago) but carries no traffic (Mullvad's resolver 10.64.0.9 did not answer through it), so the relay is the fault" "and blames the relay, not the monitor"
+
+echo "10.64.0.9 hang" > "$WORK/dns"
+OUT=$(PATH="$WORK/bin:$PATH" CHECK_WG_CONFIG="$WORK/config.xml" CHECK_WG_NOW="$NOW" CHECK_WG_STATE="$STATEF" \
+      CHECK_WG_DNS_TIMEOUT=1 "$SH" "$SCRIPT" 2>&1); RC=$?
+expect_out "so the relay is the fault" "a query that hangs past the timeout counts as no answer"
+
+rm -f "$STATEF"; run $((NOW - 43200))
+OUT=$(PATH="$WORK/bin:$PATH" CHECK_WG_CONFIG="$WORK/config.xml" CHECK_WG_NOW="$NOW" CHECK_WG_STATE="$STATEF" \
+      CHECK_WG_DRILL="$WORK/no-such-drill" "$SH" "$SCRIPT" 2>&1); RC=$?
+expect_out "tunnel wg9 still handshakes (30 s ago), so the monitor is the likelier fault" "without drill it falls back to the handshake's guess"
+: > "$WORK/dns"
 
 # ── C2. The pages of 2026-11-21 to -24: down for minutes, back on their own ──
 status UK3=down; handshakes wg12=746

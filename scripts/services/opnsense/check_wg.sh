@@ -7,8 +7,9 @@
 #                 traffic. Groups no rule uses are standby exits: they are
 #                 judged through their members, below.
 #   WARNING  (1): a Mullvad gateway has been down for 12 hours straight, with
-#                 what its tunnel's handshake says: still handshaking points at
-#                 the monitor, stale or never points at the tunnel itself.
+#                 which part is at fault: a stale or missing handshake means the
+#                 tunnel; a fresh one is settled by a DNS query through the
+#                 tunnel (below) — an answer means the monitor, none the relay.
 #   WARNING  (1): no enabled rule routes to any gateway group, or the check
 #                 cannot record when gateways went down.
 #   OK       (0): otherwise. A gateway down for less than 12 hours is listed,
@@ -43,6 +44,23 @@
 # A gateway is "down since" the first run that saw it down, and any run that
 # sees it up clears that, so one that flaps faster than 12 hours never warns.
 #
+# ── Why a fresh handshake is followed by a DNS query (2026-11-29) ─────────────
+# A handshake proves the relay is reachable and the key valid, not that the
+# tunnel carries traffic. Three of the seven sustained down spells to date were
+# the monitor (Quad9 on US3, F-root on ES3, K-root on UK3: anycast addresses
+# that stopped answering ICMP through one exit), and the check could only guess
+# "likelier". Each gateway's address (10.64.0.N, routed into its own wgN) does
+# not answer ICMP except on .1, so it cannot be the monitor — but Mullvad's
+# resolver answers DNS on every one of them through its tunnel (probed
+# 2026-11-29: all ten live tunnels answered, the dead wg4 and wg5 did not). So
+# a gateway that has warned with a fresh handshake gets one query for a name
+# never asked before, through its tunnel: any answer means the tunnel carries
+# traffic and the monitor is the fault; NXDOMAIN and NOERROR read the same, so
+# the wrapper's signature cannot move between them. No answer means the relay
+# accepts handshakes but passes nothing. A query that fails takes up to 15 s,
+# so it runs only for a warned gateway with a fresh handshake: a stale one is
+# already proof, and a gateway not yet warned does not need the cost.
+#
 # The group alarm stays immediate but says less than it did. It used to say the
 # traffic "leaves via the WAN gateway, unencrypted". OPNsense 26.7.9's source
 # says otherwise: GatewayGroups::getActiveGroups falls back to the first tier's
@@ -56,9 +74,9 @@
 # not.
 #
 # Reads /conf/config.xml (group wheel can) for gateway names, interfaces, group
-# members and which groups enabled filter rules route to only: the file also
-# holds private keys, so nothing else is read. No sudo: pluginctl and wg both
-# work for the cron user. When each gateway went down is kept in a JSON file
+# members, gateway addresses and which groups enabled filter rules route to
+# only: the file also holds private keys, so nothing else is read. No sudo:
+# pluginctl, wg and drill all work for the cron user. When each gateway went down is kept in a JSON file
 # under ~/.log, beside the wrapper's own state.
 
 set -u
@@ -67,6 +85,8 @@ PATH="$PATH:/usr/local/sbin:/usr/local/bin"
 CONFIG="${CHECK_WG_CONFIG:-/conf/config.xml}"
 NOW="${CHECK_WG_NOW:-$(date +%s)}"
 STATE="${CHECK_WG_STATE:-${HOME:-/nonexistent}/.log/check_wg_down.json}"
+DNS_TIMEOUT="${CHECK_WG_DNS_TIMEOUT:-25}"  # a dead tunnel makes drill give up after ~15 s
+DRILL="${CHECK_WG_DRILL:-drill}"
 
 work=$(mktemp -d) || { echo "CRITICAL: cannot create a temporary directory"; exit 2; }
 trap 'rm -rf "$work"' EXIT
@@ -79,12 +99,12 @@ fi
 # then reads as never handshaken.
 wg show all latest-handshakes > "$work/hs" 2> /dev/null || : > "$work/hs"
 
-python3 - "$work/status.json" "$CONFIG" "$work/hs" "$NOW" "$STATE" <<'PY'
-import json, os, re, sys
+python3 - "$work/status.json" "$CONFIG" "$work/hs" "$NOW" "$STATE" "$DNS_TIMEOUT" "$DRILL" <<'PY'
+import json, os, re, subprocess, sys
 import xml.etree.ElementTree as ET
 
-status_file, config_file, hs_file, now, state_file = (
-    sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5])
+status_file, config_file, hs_file, now, state_file, dns_timeout, drill = (
+    sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5], float(sys.argv[6]), sys.argv[7])
 FRESH = 180  # WireGuard re-handshakes every two minutes on a live tunnel
 WARN_AFTER = 12 * 3600  # see the header: real faults lasted 38 h, blips up to 7 h
 
@@ -104,11 +124,11 @@ except Exception as e:
 
 ifaces = root.find("interfaces")
 devices = {i.tag: i.findtext("if") or "" for i in ([] if ifaces is None else ifaces)}
-gateways = {}  # name -> (device, monitor)
+gateways = {}  # name -> (device, monitor, gateway address)
 for g in root.iter("gateway_item"):
     dev = devices.get(g.findtext("interface") or "", "")
     if dev.startswith("wg") and g.findtext("disabled") != "1":
-        gateways[g.findtext("name")] = (dev, g.findtext("monitor") or "?")
+        gateways[g.findtext("name")] = (dev, g.findtext("monitor") or "?", g.findtext("gateway") or "")
 if not gateways:
     die(f"no enabled WireGuard gateway found in {config_file}")
 
@@ -130,14 +150,34 @@ def state(name):
 def dur(secs):
     return f"{secs // 3600} h {secs % 3600 // 60} min" if secs >= 3600 else f"{secs // 60} min"
 
-def tunnel(dev):
+def dns_answers(addr, dev):
+    """Ask Mullvad's resolver at addr, through the tunnel, for a name never asked
+    before. True: answered. False: no answer. None: the query could not be run."""
+    name = f"check-wg-{now}-{os.getpid()}-{dev}.mullvad.net"
+    try:
+        p = subprocess.run([drill, f"@{addr}", name, "A"], stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, universal_newlines=True, timeout=dns_timeout)
+    except subprocess.TimeoutExpired:
+        return False
+    except OSError:
+        return None
+    return bool(re.search(r"rcode: [A-Z]+", p.stdout))
+
+def tunnel(dev, addr):
     t = handshake.get(dev, 0)
     if t == 0:
         return f"tunnel {dev} has not handshaken since boot, so the tunnel itself is dead"
     age = now - t
-    if age <= FRESH:
-        return f"tunnel {dev} still handshakes ({age} s ago), so the monitor is the likelier fault"
-    return f"tunnel {dev} last handshook {age} s ago, so the tunnel itself is dead"
+    if age > FRESH:
+        return f"tunnel {dev} last handshook {age} s ago, so the tunnel itself is dead"
+    answered = dns_answers(addr, dev) if addr else None
+    if answered:
+        return (f"tunnel {dev} carries traffic (Mullvad's resolver {addr} answered a fresh query "
+                "through it), so the monitor is the fault: give this gateway another monitor")
+    if answered is False:
+        return (f"tunnel {dev} handshakes ({age} s ago) but carries no traffic (Mullvad's resolver "
+                f"{addr} did not answer through it), so the relay is the fault")
+    return f"tunnel {dev} still handshakes ({age} s ago), so the monitor is the likelier fault"
 
 lines, worst, judged = [], 0, []
 
@@ -175,7 +215,7 @@ except Exception:
     since, state_note = {}, f"; {state_file} was unreadable, so the down timers restarted"
 
 held, pending = {}, []
-for name, (dev, monitor) in sorted(gateways.items()):
+for name, (dev, monitor, addr) in sorted(gateways.items()):
     st = state(name)
     if st not in ("down", "missing"):
         continue
@@ -185,7 +225,7 @@ for name, (dev, monitor) in sorted(gateways.items()):
             else f"is down: monitor {monitor} not answering")
     if age >= WARN_AFTER:
         worst = max(worst, 1)
-        lines.append(f"❌ WARNING: {name} {what}, for {dur(age)}; {tunnel(dev)}")
+        lines.append(f"❌ WARNING: {name} {what}, for {dur(age)}; {tunnel(dev, addr)}")
     else:
         pending.append(f"{name} ({dur(age)})")
 
