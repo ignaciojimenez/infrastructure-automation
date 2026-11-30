@@ -106,7 +106,10 @@ EXTRA_VARS=""
 if [ -n "$FUNCTION" ]; then
     mkdir -p "$RUN_DIR/inventory/group_vars"
     cp "$INVENTORY" "$RUN_DIR/inventory/hosts.yml"
-    cp -R "$REPO/ansible/inventory_test/group_vars/all" "$RUN_DIR/inventory/group_vars/all"
+    # -L: group_vars/all/main.yml is a relative symlink to the fleet's, which
+    # would dangle in the copy, leave infrastructure_user (so ansible_user)
+    # undefined, and fail every connection.
+    cp -RL "$REPO/ansible/inventory_test/group_vars/all" "$RUN_DIR/inventory/group_vars/all"
     if [ -f "$REPO/ansible/inventory/group_vars/$FUNCTION.yml" ]; then
         cp "$REPO/ansible/inventory/group_vars/$FUNCTION.yml" "$RUN_DIR/inventory/group_vars/"
     fi
@@ -200,7 +203,15 @@ while [ "$_try" -lt 30 ]; do
     _try=$((_try + 1))
     sleep 2
 done
-[ -n "$_name" ] || die "$HOST ($IP) never answered over SSH"
+if [ -z "$_name" ]; then
+    # The loop hides Ansible's stderr while it waits; once it gives up, the
+    # reason is the one thing worth showing. An inventory that cannot resolve
+    # the connection user fails here exactly like a dead sshd would.
+    ANSIBLE_SSH_ARGS="$(ssh_args_for probe)" \
+        ansible "$HOST" -i "$INVENTORY" -m ansible.builtin.command -a hostname 2>&1 |
+        grep -v '^[[:space:]]*$' | tail -5 >&2 || true
+    die "$HOST ($IP) never answered over SSH (Ansible's last words above)"
+fi
 case "$_name" in
     "$HOST") : ;;
     *) die "$IP answers as '$_name', not '$HOST'. Refusing to converge it." ;;
