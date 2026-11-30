@@ -313,6 +313,11 @@ agent_linear_todo_state_id: "ab858e0f-c915-4b4b-baf4-99706f9f8210"   # Todo
 agent_linear_done_state_id: "5e4e5d0d-d7df-4754-bf08-bf14f1862090"   # Done
 agent_linear_fleet_label_id: "1215bd1c-a99a-4a04-babe-cea3558c085f"  # agent/fleet
 agent_linear_broken_label_id: "21bd5e64-d3f3-4906-bfcd-315e3194e5e6" # kind/broken
+agent_linear_builder_label_id: "1e0f001f-ff86-432a-ac22-22e8e987eb19" # builder
+# The needs group (single-select): what an open issue needs from Ignacio now.
+agent_linear_needs_laptop_label_id: "1a798141-6fde-4bb7-808c-d725e45568f5"   # needs/laptop
+agent_linear_needs_hands_label_id: "c407276e-bdfd-4ded-8e54-769721955a9f"    # needs/hands
+agent_linear_needs_decision_label_id: "8609b7fa-738b-4b62-9297-f9f341927204" # needs/decision
 
 # The identity marker's URL is this plus the incident key. Points at the
 # operator doc so the attachment is a useful link, not just a key.
@@ -328,6 +333,15 @@ agent_linear_stale_after_seconds: 7200
 # :57 — after the :37 sweep and the :47 anomaly investigation, so a new
 # finding and its plan usually land in the same run.
 agent_linear_minute: "57"
+
+# A fault still failing this long with no Tier 2 plan, or with a buildable
+# plan and no builder PR, is labelled needs/decision: something is stuck.
+agent_linear_unexplained_after_hours: 24
+# The morning "Needs you" list in #home-alerts (fleet_linear_sync.sh
+# --needs-digest). Local time; agent-lxc runs Europe/Madrid, the same offset
+# as Amsterdam. Silent when nothing needs him.
+agent_needs_digest_hour: "8"
+agent_needs_digest_minute: "30"
 
 # The builder's draft PRs (PER-85 part 2), read without a token: the repo is
 # public. The 100 most recent PRs, newest first — one request per run, well

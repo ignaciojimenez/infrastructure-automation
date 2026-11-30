@@ -46,6 +46,12 @@ python3 "$REPO_ROOT/tests/lib/render_j2.py" "$TEMPLATE" "$WORK/sync.sh" \
     agent_linear_done_state_id=state-done \
     agent_linear_fleet_label_id=label-fleet \
     agent_linear_broken_label_id=label-broken \
+    agent_linear_builder_label_id=label-builder \
+    agent_linear_needs_laptop_label_id=label-laptop \
+    agent_linear_needs_hands_label_id=label-hands \
+    agent_linear_needs_decision_label_id=label-decision \
+    agent_linear_unexplained_after_hours=24 \
+    agent_env_file="$WORK/agent.env" \
     agent_linear_incident_url_base="$URL_BASE" \
     agent_linear_close_after_seconds="$CLOSE" \
     agent_linear_stale_after_seconds=7200 \
@@ -332,6 +338,252 @@ sweep $((MERGED + 8 * HOUR)) "$ALL" "$DISK"
 run $((MERGED + 8 * HOUR))
 if [ "$(ops commentCreate)" = 0 ]; then pass "the same merged PR is flagged only once"; else fail "flagged twice"; fi
 unset FAKE_GITHUB_PULLS
+
+printf '\n── Needs you: one needs/* label per issue, from facts\n'
+
+labels_of() { python3 -c 'import json,sys; print(",".join(sorted(json.load(open(sys.argv[1]))["issues"][int(sys.argv[2])]["labelIds"])))' "$FAKE_LINEAR_DB" "$1"; }
+why_of() { sed -n 2p "$WORK/state/needs/$1" 2>/dev/null; }
+rm -f "$FAKE_LINEAR_DB"; rm -rf "$WORK/state" "$AGENT_DIR/incidents"; mkdir -p "$WORK/state" "$AGENT_DIR/incidents"
+sweep "$T0" "$ALL" "$DISK"
+run "$T0"
+REF=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["issues"][0]["identifier"])' "$FAKE_LINEAR_DB")
+BR="builder/fleet-${REF#*-}"
+echo '[]' > "$WORK/pulls.json"
+export FAKE_GITHUB_PULLS="$WORK/pulls.json"
+
+sweep $((T0 + HOUR)) "$ALL" "$DISK"
+run $((T0 + HOUR))
+if [ "$RC" -eq 0 ] && [ "$(ops issueUpdate)" = 0 ] && [ "$(labels_of 0)" = "label-broken,label-fleet" ]; then
+    pass "failing for 1 h with no plan and no PR: no label (the machine is on it)"
+else
+    fail "early label: rc=$RC $(cat "$FAKE_LINEAR_LOG") / $(cat "$WORK/out")"
+fi
+
+PLAN="$AGENT_DIR/plans/lamp.md"
+printf '# Power-cycle the floor lamp plug\n\n- **Severity:** degraded\n- **Action:** host-action\n- **Build check:** n/a (Action: host-action)\n' > "$PLAN"
+printf '%s %s %s\n' "$T0" $((T0 + HOUR)) "$PLAN" > "$AGENT_DIR/incidents/$KEY"
+sweep $((T0 + 2 * HOUR)) "$ALL" "$DISK"
+run $((T0 + 2 * HOUR))
+if [ "$RC" -eq 0 ] && [ "$(labels_of 0)" = "label-broken,label-fleet,label-hands" ] &&
+   why_of "$REF" | grep -q "^Power-cycle the floor lamp plug. The plan on this issue says what to do. Last seen"; then
+    pass "a host-action plan: needs/hands, with the plan's title as the reason"
+else
+    fail "host-action: rc=$RC labels=$(labels_of 0) why=$(why_of "$REF") / $(cat "$WORK/out")"
+fi
+sweep $((T0 + 3 * HOUR)) "$ALL" "$DISK"
+run $((T0 + 3 * HOUR))
+if [ "$(ops issueUpdate)" = 0 ]; then pass "the same verdict next run: no write"; else fail "rewrote: $(cat "$FAKE_LINEAR_LOG")"; fi
+
+sweep $((T0 + 4 * HOUR)) "$ALL"
+run $((T0 + 4 * HOUR))
+if [ "$(labels_of 0)" = "label-broken,label-fleet" ] && [ ! -e "$WORK/state/needs/$REF" ]; then
+    pass "the fault cleared: needs/hands comes off, agent/fleet and kind stay"
+else
+    fail "cleared fault kept its label: $(labels_of 0) / $(cat "$WORK/out")"
+fi
+
+printf '%s %s -\n' "$T0" "$T0" > "$AGENT_DIR/incidents/$KEY"
+sweep $((T0 + 23 * HOUR)) "$ALL" "$DISK"
+run $((T0 + 23 * HOUR))
+if [ "$(labels_of 0)" = "label-broken,label-fleet" ]; then pass "23 h with no plan: still no label"; else fail "early decision: $(labels_of 0)"; fi
+sweep $((T0 + 25 * HOUR)) "$ALL" "$DISK"
+run $((T0 + 25 * HOUR))
+if [ "$(labels_of 0)" = "label-broken,label-decision,label-fleet" ] &&
+   why_of "$REF" | grep -q "has failed for 25h and nothing has explained it"; then
+    pass "25 h with no plan: needs/decision, saying nothing explained it"
+else
+    fail "unexplained fault: $(labels_of 0) $(why_of "$REF")"
+fi
+
+{
+    printf '['
+    pr 21 "$BR" ignaciojimenez-builder o/r "fix(fleet#${REF#*-}): raise the threshold"
+    printf ']'
+} > "$WORK/pulls.json"
+sweep $((T0 + 26 * HOUR)) "$ALL" "$DISK"
+run $((T0 + 26 * HOUR))
+if [ "$(labels_of 0)" = "label-broken,label-fleet,label-laptop" ] &&
+   why_of "$REF" | grep -q "^Review and merge https://github.com/o/r/pull/21, then deploy it. It fixes \`$KEY\`, failing since .*: its alerts until then need nothing from you.$"; then
+    pass "an open fix PR: needs/laptop, naming the PR and the alerts it fixes"
+else
+    fail "open PR: $(labels_of 0) $(why_of "$REF") / $(cat "$WORK/out")"
+fi
+if [ "$(ops issueUpdate)" = 1 ] && grep -q '"labelIds": \["label-fleet", "label-broken", "label-laptop"\]' "$FAKE_LINEAR_LOG"; then
+    pass "one write, replacing the needs label and keeping every other label"
+else
+    fail "label write: $(grep issueUpdate "$FAKE_LINEAR_LOG")"
+fi
+
+{
+    printf '['
+    pr 22 "$BR" ignaciojimenez-builder o/r "[hand-back] fleet#${REF#*-}: no fix passed the unit tests and the rig"; printf ','
+    pr 21 "$BR" ignaciojimenez-builder o/r "fix(fleet#${REF#*-}): raise the threshold"
+    printf ']'
+} > "$WORK/pulls.json"
+sweep $((T0 + 27 * HOUR)) "$ALL" "$DISK"
+run $((T0 + 27 * HOUR))
+if [ "$(labels_of 0)" = "label-broken,label-decision,label-fleet" ] && why_of "$REF" | grep -q "The builder gave up: https://github.com/o/r/pull/22"; then
+    pass "the newest PR is a hand-back: needs/decision"
+else
+    fail "hand-back: $(labels_of 0) $(why_of "$REF")"
+fi
+
+printf '[{"html_url":"https://github.com/o/r/pull/23","title":"fix(fleet#%s): x","user":{"login":"ignaciojimenez-builder"},"head":{"ref":"%s","repo":{"full_name":"o/r"}},"merged_at":null,"state":"closed"}]' "${REF#*-}" "$BR" > "$WORK/pulls.json"
+sweep $((T0 + 28 * HOUR)) "$ALL" "$DISK"
+run $((T0 + 28 * HOUR))
+if [ "$(labels_of 0)" = "label-broken,label-decision,label-fleet" ] && why_of "$REF" | grep -q "pull/23 was closed without merging"; then
+    pass "a fix closed unmerged while the fault persists: needs/decision"
+else
+    fail "closed PR: $(labels_of 0) $(why_of "$REF")"
+fi
+
+FAKE_GITHUB_FAIL=1; export FAKE_GITHUB_FAIL
+echo '[]' > "$WORK/pulls.json"
+sweep $((T0 + 29 * HOUR)) "$ALL"
+run $((T0 + 29 * HOUR))
+unset FAKE_GITHUB_FAIL
+if [ "$RC" -ne 0 ] && [ "$(ops issueUpdate)" = 0 ] && [ "$(labels_of 0)" = "label-broken,label-decision,label-fleet" ]; then
+    pass "GitHub unreachable: no label moves (a missing PR list is not \"no PR\")"
+else
+    fail "moved labels blind: rc=$RC $(labels_of 0) $(cat "$FAKE_LINEAR_LOG")"
+fi
+
+FAKE_LINEAR_NO_LABELS=1; export FAKE_LINEAR_NO_LABELS
+sweep $((T0 + 30 * HOUR)) "$ALL"
+run $((T0 + 30 * HOUR))
+unset FAKE_LINEAR_NO_LABELS
+if [ "$(ops issueUpdate)" = 0 ] && grep -q "came back without its labels" "$WORK/out"; then
+    pass "labels missing from the response: nothing written (the write would strip agent/fleet)"
+else
+    fail "wrote without labels: $(cat "$FAKE_LINEAR_LOG") / $(cat "$WORK/out")"
+fi
+
+# The builder's own tasks: his issues. Seeded straight into the fake.
+python3 - "$FAKE_LINEAR_DB" <<'PY'
+import json, sys
+db = json.load(open(sys.argv[1]))
+for n, labels in ((950, ["label-builder", "label-new"]), (951, ["label-builder", "label-decision"])):
+    db["issues"].append({"id": f"iss-task-{n}", "identifier": f"PER-{n}", "title": f"task {n}",
+        "teamId": "team-per", "labelIds": labels, "stateId": "state-todo",
+        "state_type": "unstarted", "attachments": [], "comments": []})
+json.dump(db, open(sys.argv[1], "w"))
+PY
+{
+    printf '['
+    pr 31 "builder/fleet-950" ignaciojimenez-builder o/r "feat(fleet#950): the task"
+    printf ']'
+} > "$WORK/pulls.json"
+sweep $((T0 + 31 * HOUR)) "$ALL"
+run $((T0 + 31 * HOUR))
+if [ "$(labels_of 1)" = "label-builder,label-laptop,label-new" ] && why_of PER-950 | grep -q "^Review and merge https://github.com/o/r/pull/31, then deploy it.$"; then
+    pass "a builder task with an open PR: needs/laptop added, its own labels kept"
+else
+    fail "task PR: $(labels_of 1) $(why_of PER-950) / $(cat "$WORK/out")"
+fi
+if [ "$(labels_of 2)" = "label-builder,label-decision" ]; then
+    pass "a builder task with no PR keeps the needs label he set"
+else
+    fail "took his label away: $(labels_of 2)"
+fi
+
+printf '\n── The morning list\n'
+
+export FAKE_SLACK_LOG="$WORK/slack.log"
+: > "$FAKE_SLACK_LOG"
+printf 'CLAUDE_CODE_OAUTH_TOKEN=x\nAGENT_SLACK_ALERT=T000/B000/HOOKSECRET\nAGENT_SLACK_LOGGING=T000/B111/other\n' > "$WORK/agent.env"
+digest() {
+    : > "$FAKE_LINEAR_LOG"
+    FLEET_LINEAR_NOW=$1 PATH="$WORK/bin:$PATH" "$SH" "$WORK/sync.sh" --needs-digest > "$WORK/out" 2>&1
+    RC=$?
+}
+# Issue 0 (the disk fault) carries needs/decision; one more open fleet issue
+# needs nothing; PER-950 needs the laptop; PER-951 is his own (builder +
+# decision) and is listed because the builder label marks it as built.
+python3 - "$FAKE_LINEAR_DB" <<'PY'
+import json, sys
+db = json.load(open(sys.argv[1]))
+db["issues"][0]["title"] = "cobra.disk-usage-threshold: disk usage 91% <threshold> & more"
+db["issues"][0]["labelIds"] = ["label-fleet", "label-broken", "label-decision"]
+db["issues"].append({"id": "iss-quiet", "identifier": "PER-960", "title": "quiet", "teamId": "team-per",
+    "labelIds": ["label-fleet", "label-broken"], "state_type": "unstarted", "attachments": [], "comments": []})
+db["issues"].append({"id": "iss-mine", "identifier": "PER-970", "title": "my backlog", "teamId": "team-per",
+    "labelIds": ["label-laptop"], "state_type": "unstarted", "attachments": [], "comments": []})
+json.dump(db, open(sys.argv[1], "w"))
+PY
+digest $((T0 + 32 * HOUR))
+if [ "$RC" -eq 0 ] && grep -q "^slack POST webhook-in-config$" "$FAKE_LINEAR_LOG" &&
+   head -1 "$FAKE_SLACK_LOG" | grep -q '^:bust_in_silhouette: \*Needs you (3).\*'; then
+    pass "posts one message headed with the count"
+else
+    fail "digest: rc=$RC $(cat "$WORK/out") / $(cat "$FAKE_LINEAR_LOG")"
+fi
+if awk '/^\*At the laptop\*$/{a=NR} /^\*Your decision\*$/{d=NR} END{exit !(a && d && a < d)}' "$FAKE_SLACK_LOG" &&
+   grep -q "PER-950> task 950$" "$FAKE_SLACK_LOG" &&
+   grep -q "^      Review and merge https://github.com/o/r/pull/31, then deploy it.$" "$FAKE_SLACK_LOG"; then
+    pass "grouped laptop first, each item with its reason"
+else
+    fail "layout: $(cat "$FAKE_SLACK_LOG")"
+fi
+if grep -q "disk usage 91% &lt;threshold&gt; &amp; more" "$FAKE_SLACK_LOG"; then
+    pass "Slack's control characters in a title are escaped"
+else
+    fail "unescaped: $(grep disk "$FAKE_SLACK_LOG")"
+fi
+if grep -q "^:wrench: 1 more open fleet incident(s) are being built or clearing on their own" "$FAKE_SLACK_LOG" &&
+   ! grep -q "my backlog" "$FAKE_SLACK_LOG"; then
+    pass "fleet issues in hand are counted, not listed; his own backlog is left out"
+else
+    fail "scope: $(cat "$FAKE_SLACK_LOG")"
+fi
+if ! grep -q HOOKSECRET "$FAKE_LINEAR_ARGV"; then
+    pass "the webhook never reaches argv"
+else
+    fail "webhook in argv"
+fi
+if [ "$(ops issueUpdate)" = 0 ] && [ "$(ops commentCreate)" = 0 ] && [ "$(ops issueCreate)" = 0 ]; then
+    pass "the morning list writes nothing to Linear"
+else
+    fail "digest wrote: $(cat "$FAKE_LINEAR_LOG")"
+fi
+
+python3 - "$FAKE_LINEAR_DB" <<'PY'
+import json, sys
+db = json.load(open(sys.argv[1]))
+for i in db["issues"]:
+    i["labelIds"] = [l for l in i["labelIds"] if l not in ("label-laptop", "label-hands", "label-decision")]
+json.dump(db, open(sys.argv[1], "w"))
+PY
+: > "$FAKE_SLACK_LOG"
+digest $((T0 + 33 * HOUR))
+if [ "$RC" -eq 0 ] && [ ! -s "$FAKE_SLACK_LOG" ] && grep -q "nothing needs you" "$WORK/out"; then
+    pass "nothing needs him: nothing is posted"
+else
+    fail "posted an empty list: $(cat "$FAKE_SLACK_LOG") / $(cat "$WORK/out")"
+fi
+
+FAKE_SLACK_REPLY=invalid_token; export FAKE_SLACK_REPLY
+python3 - "$FAKE_LINEAR_DB" <<'PY'
+import json, sys
+db = json.load(open(sys.argv[1]))
+db["issues"][0]["labelIds"].append("label-hands")
+json.dump(db, open(sys.argv[1], "w"))
+PY
+digest $((T0 + 34 * HOUR))
+unset FAKE_SLACK_REPLY
+if [ "$RC" -ne 0 ] && grep -q "Slack refused the morning list: invalid_token" "$WORK/out"; then
+    pass "Slack refusing the post fails the run (the wrapper pages)"
+else
+    fail "refusal swallowed: rc=$RC $(cat "$WORK/out")"
+fi
+
+printf 'AGENT_SLACK_LOGGING=T000/B111/other\n' > "$WORK/agent.env"
+digest $((T0 + 35 * HOUR))
+if [ "$RC" -ne 0 ] && grep -q "no usable AGENT_SLACK_ALERT" "$WORK/out"; then
+    pass "no alert webhook: fails rather than skip the list"
+else
+    fail "missing webhook: rc=$RC $(cat "$WORK/out")"
+fi
+unset FAKE_GITHUB_PULLS FAKE_SLACK_LOG
 
 printf '\n── The credential never reaches argv\n'
 

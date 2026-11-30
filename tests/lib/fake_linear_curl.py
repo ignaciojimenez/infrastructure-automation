@@ -17,6 +17,10 @@ only be tested against something that remembers the first.
     FAKE_LINEAR_MORE  if set, the issues query reports hasNextPage
     FAKE_GITHUB_PULLS JSON file answered to a GET (the builder-PR list)
     FAKE_GITHUB_FAIL  if set, that GET fails as curl would
+    FAKE_SLACK_LOG    a POST with -K (a curl config file naming the webhook,
+                      fleet_linear_sync.sh --needs-digest) is the Slack post:
+                      its text is appended here, and "ok" answered
+    FAKE_SLACK_REPLY  answer that instead of "ok"
 """
 
 import json
@@ -32,6 +36,19 @@ def main() -> int:
     args = sys.argv[1:]
     with open(os.environ["FAKE_LINEAR_ARGV"], "a") as f:
         f.write(" ".join(args) + "\n")
+
+    # -K <file> is the morning list's Slack post: the webhook URL is in that
+    # config file, never in argv.
+    if "-K" in args:
+        cfg = open(args[args.index("-K") + 1]).read()
+        body = next(json.load(open(a[1:])) for i, a in enumerate(args)
+                    if i and args[i - 1] == "--data-binary" and a.startswith("@"))
+        with open(os.environ["FAKE_LINEAR_LOG"], "a") as f:
+            f.write(f"slack POST {'webhook-in-config' if 'hooks.slack.com/services/' in cfg else 'NO-URL'}\n")
+        with open(os.environ["FAKE_SLACK_LOG"], "a") as f:
+            f.write(body["text"] + "\n=====\n")
+        print(os.environ.get("FAKE_SLACK_REPLY", "ok"), end="")
+        return 0
 
     # A GET with no body is the builder-PR read from GitHub (fleet_linear_sync).
     # It must carry no credential: the Linear key never goes to GitHub.
@@ -134,6 +151,8 @@ def main() -> int:
         issue = find(v["id"])
         if v["i"].get("stateId") == DONE:
             issue["state_type"] = "completed"
+        if "labelIds" in v["i"]:
+            issue["labelIds"] = v["i"]["labelIds"]
         log(f"{issue['identifier']} {json.dumps(v['i'], sort_keys=True)}")
         data = {"issueUpdate": {"success": True}}
 

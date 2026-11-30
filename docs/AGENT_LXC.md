@@ -37,7 +37,8 @@ All on `agent-lxc`, via cron:
 | Hourly **:07** | `investigate.sh --slack` | only for an alert with no open incident; one run per poll | `#home-alerts`: summary + plan file |
 | Sundays **09:17** | `investigate.sh --digest` | weekly | `#home-logging`: fleet-health summary + plan file |
 | Hourly **:29** | `mullvad_relay_signal.sh` | never | `#home-alerts` when a relay changes state (inactive, unlisted, new public key, back); weekly reminders to `#home-logging` |
-| Hourly **:57**, as **root** | `fleet_linear_sync.sh` | never | Linear: opens, keeps and closes `agent/fleet` issues for sweep findings and repo-change alert hand-offs; posts Tier 2 plans as comments |
+| Hourly **:57**, as **root** | `fleet_linear_sync.sh` | never | Linear: opens, keeps and closes `agent/fleet` issues for sweep findings and alert hand-offs (repo-change or host-action); posts Tier 2 plans as comments; sets each issue's `needs/*` label |
+| Daily **08:30**, as **root** | `fleet_linear_sync.sh --needs-digest` | never | `#home-alerts`: the **"Needs you"** list. Nothing is posted when nothing needs you |
 
 The three Tier-2 jobs share a **`flock`**, so they never run concurrently (which would saturate
 the 1-CPU/2GB box). Each exits immediately and free when there is nothing new to do.
@@ -95,7 +96,8 @@ cannot disagree. Its rules:
 - **Alert hand-offs (2026-10-13):** the sweep sees failed units, disk and stale monitoring, but
   most faults page as a check's own "Script Failed", which only `investigate.sh --slack` reads.
   Its plan now carries `Action: repo-change | host-action | none` and `Fixes incidents: <keys>`
-  (one key per root cause). On `repo-change`, investigate.sh writes `~/.agent/handoff/<key>`
+  (one key per root cause). On `repo-change` or `host-action` (2026-11-30; a host-action plan
+  that names no key covers every key the run investigated), investigate.sh writes `~/.agent/handoff/<key>`
   (`<host>: <alert text>`) for each named key it actually investigated, and clears the hand-off of
   every investigated key first, so the latest plan's verdict always wins. The filer treats such a
   key as present while its incident is open (an alert named it within the 26 h quiet window) and
@@ -111,6 +113,35 @@ cannot disagree. Its rules:
   once — as a draft PR or a hand-back. A merged fix whose finding is still present
   `agent_builder_merged_grace_hours` (6) later gets one more comment, for a human. If GitHub cannot be read, the run still
   reconciles Linear, then fails so the wrapper pages. The builder itself: `docs/WORKBENCH.md`.
+- **Needs you (2026-11-30):** each run sets at most one label of the `needs` group (single-select
+  in Linear) on every open `agent/fleet` issue, derived from facts the script can check, never
+  from the model's wording. It keeps the reason in `/var/lib/fleet-linear/needs/<identifier>`
+  for the morning list:
+
+  | Fact | Label | Reason shown |
+  |---|---|---|
+  | Builder PR open, a fix | `needs/laptop` | review, merge, deploy; names the incident it fixes and since when, so its repeat alerts need nothing |
+  | Builder PR open, a hand-back | `needs/decision` | fix it by hand, or close the issue |
+  | Fix merged, fault still present after 6 h | `needs/decision` | not deployed, or it did not fix the fault |
+  | Fix closed unmerged, fault still present | `needs/decision` | the builder will not try again |
+  | No PR, plan `Action: host-action` | `needs/hands` | the plan's title; the plan comment says what to do |
+  | No PR, plan passed the Build check 24 h ago | `needs/decision` | the builder is stuck |
+  | No plan, failing for 24 h | `needs/decision` | nothing has explained it |
+  | Plan with no known verdict | `needs/decision` | read the plan |
+  | Anything else | none | the machine is on it, or the fault cleared; the issue closes itself |
+
+  `hands` and `decision` hold only while the fault is present. Issues labelled `builder` (his own
+  tasks) get `needs/laptop` or `needs/decision` from their PR; the filer never removes a label
+  he set on one. Labels move only when the PR list was read: a missing list is not "no PR". An
+  issue whose labels are missing from Linear's response is left alone, because the write
+  replaces the whole set.
+- **The morning list (`--needs-digest`):** one message at 08:30 to `#home-alerts`, listing every
+  open `agent/fleet` or `builder` issue with a `needs/*` label, grouped *At the laptop*, *With your
+  hands*, *Your decision*, each with its reason. It ends with a count of the open fleet incidents
+  the machine is handling, so a repeat alert about one of them is not a question for you. Nothing
+  is posted when the list is empty. Your own backlog issues that carry `needs/*` are not
+  repeated. It reads Linear, writes nothing to it, and posts with `AGENT_SLACK_ALERT` from
+  `/etc/agent/agent.env`, which reaches curl in a config file rather than in argv.
 
 The Linear key is **Read + Write, team PER only**. It sits in `/etc/fleet-linear/auth.header`
 (0600 root) and reaches curl as `-H @file`. The filer, its wrapper and `incident_subjects.py` are
@@ -128,12 +159,19 @@ Its log is `/var/log/fleet_linear_sync.log`.
 
 📌 **Linear's reads lag its writes by up to ~30 s** (measured 2026-10-11): a mark set and read straight back can show the old value. Irrelevant to hourly runs; when poking it by hand, wait before concluding a write did nothing.
 
-⚠️ Only Tier 1 findings become issues. Incidents the Slack watch investigates have no issue, so
-their plans are not posted (see PER-108 for what the watch can and cannot see).
+⚠️ An alert incident whose plan says `Action: none` gets no issue, so its plan is not posted
+to Linear (see PER-108 for what the watch can and cannot see).
 
 ---
 
 ## What you get, and how to act on it
+
+**What needs you is the 08:30 "Needs you" message.** If an item is not on it, the fleet is
+handling it, including the repeat "STILL FAILING" alerts of a fault that has a fix in progress.
+Each investigation's Slack post starts with the same verdict, derived from the plan's header:
+:bust_in_silhouette: *Needs you* (host action) or *Needs your decision* (a repo change the
+builder will not attempt), :wrench: *The builder is on it*, or :white_check_mark: *No action
+needed*.
 
 Every investigation produces two things:
 
