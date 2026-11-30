@@ -15,7 +15,9 @@
 #
 # Every "filed" below is paired with a "not filed": the plan's verdict decides,
 # and a wrong verdict, an unnamed key, or a stale hand-off must all file
-# nothing.
+# nothing. A host action is filed too (needs/hands), so a fault only a person
+# can fix reaches the morning list; the Slack post leads with the same
+# verdict.
 
 set -u
 
@@ -77,6 +79,12 @@ python3 "$REPO_ROOT/tests/lib/render_j2.py" \
     agent_linear_done_state_id=state-done \
     agent_linear_fleet_label_id=label-fleet \
     agent_linear_broken_label_id=label-broken \
+    agent_linear_builder_label_id=label-builder \
+    agent_linear_needs_laptop_label_id=label-laptop \
+    agent_linear_needs_hands_label_id=label-hands \
+    agent_linear_needs_decision_label_id=label-decision \
+    agent_linear_unexplained_after_hours=24 \
+    agent_env_file="$WORK/agent.env" \
     agent_linear_incident_url_base="$URL_BASE" \
     agent_linear_close_after_seconds="$CLOSE" \
     agent_linear_stale_after_seconds=7200 \
@@ -94,7 +102,10 @@ printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/flock"
 cp "$REPO_ROOT/tests/lib/fake_linear_curl.py" "$WORK/bin/fake_linear_curl"
 cat > "$WORK/bin/curl" <<STUB
 #!/bin/sh
-case "\$*" in *conversations.history*) cat "\$SLACK_FIXTURE"; exit 0 ;; esac
+case "\$*" in
+    *conversations.history*) cat "\$SLACK_FIXTURE"; exit 0 ;;
+    *hooks.slack.com/services/*) printf '%s\n=====\n' "\$*" >> "\$SLACK_POSTS"; exit 0 ;;
+esac
 exec python3 "$WORK/bin/fake_linear_curl" "\$@"
 STUB
 cat > "$WORK/bin/claude" <<'STUB'
@@ -110,13 +121,14 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
 ' "$PLAN_FILE"
 STUB
 chmod +x "$WORK"/bin/*
-printf 'CLAUDE_CODE_OAUTH_TOKEN=test\nSLACK_READ_TOKEN=test\n' > "$WORK/agent.env"
+printf 'CLAUDE_CODE_OAUTH_TOKEN=test\nSLACK_READ_TOKEN=test\nAGENT_SLACK_ALERT=T0/B0/TESTHOOK\n' > "$WORK/agent.env"
 
 SLACK_FIXTURE="$WORK/slack.json"
 PLAN_FILE="$WORK/plan.md"
 CALLS="$WORK/calls"
 : > "$CALLS"
-export SLACK_FIXTURE PLAN_FILE CALLS
+SLACK_POSTS="$WORK/slack_posts"
+export SLACK_FIXTURE PLAN_FILE CALLS SLACK_POSTS
 export FAKE_LINEAR_DB="$WORK/db.json" FAKE_LINEAR_LOG="$WORK/ops.log" FAKE_LINEAR_ARGV="$WORK/argv.log"
 PATH="$WORK/bin:$PATH"
 export PATH
@@ -172,7 +184,10 @@ ops() { grep -c "^$1 " "$FAKE_LINEAR_LOG" 2>/dev/null || true; }
 issues_total() { python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["issues"]))' "$FAKE_LINEAR_DB" 2>/dev/null || echo 0; }
 issue_field() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["issues"][int(sys.argv[2])][sys.argv[3]])' "$FAKE_LINEAR_DB" "$1" "$2"; }
 comments_of() { python3 -c 'import json,sys; print("\n---\n".join(json.load(open(sys.argv[1]))["issues"][int(sys.argv[2])]["comments"]))' "$FAKE_LINEAR_DB" "$1"; }
-reset() { rm -rf "$AGENT_DIR" "$WORK/state" "$FAKE_LINEAR_DB"; mkdir -p "$AGENT_DIR" "$WORK/state"; : > "$CALLS"; }
+reset() { rm -rf "$AGENT_DIR" "$WORK/state" "$FAKE_LINEAR_DB"; mkdir -p "$AGENT_DIR" "$WORK/state"; : > "$CALLS"; : > "$SLACK_POSTS"; }
+labels_of() { python3 -c 'import json,sys; print(",".join(sorted(json.load(open(sys.argv[1]))["issues"][int(sys.argv[2])]["labelIds"])))' "$FAKE_LINEAR_DB" "$1"; }
+# The investigation's post: the payload's text, with the first line on its own.
+verdict_posted() { grep -F "$1" "$SLACK_POSTS" > /dev/null 2>&1; }
 
 UFW="workbench-lxc|❌ Service ufw: not running"
 KEY=workbench-lxc.ufw
@@ -221,17 +236,42 @@ else
     fail "reminder re-acted (runs=$(runs), creates=$(ops issueCreate), comments=$(ops commentCreate))"
 fi
 
-printf '\n── Verdicts that must NOT file\n'
+printf '\n── A host-action verdict reaches the morning list\n'
 
 reset
 alerts "$UFW"
 plan host-action "—"
 poll
 file "$NOW"
-if [ "$(runs)" = 1 ] && [ ! -e "$HANDOFF/$KEY" ] && [ "$(issues_total)" = 0 ]; then
-    pass "host-action: investigated, nothing handed off, nothing filed"
+if [ "$(runs)" = 1 ] && [ -f "$HANDOFF/$KEY" ] && [ "$(issues_total)" = 1 ]; then
+    pass "host-action naming no key: the investigated key is filed"
 else
-    fail "host-action leaked (handoff=$(ls "$HANDOFF" 2>&1), issues=$(issues_total))"
+    fail "host-action not filed (handoff=$(ls "$HANDOFF" 2>&1), issues=$(issues_total)): $(tail -2 "$WORK/inv.out")"
+fi
+if verdict_posted ':bust_in_silhouette: *Needs you:* ufw.service never started on workbench-lxc.'; then
+    pass "its Slack post leads with \"Needs you\" and the plan's title"
+else
+    fail "verdict line: $(head -c 400 "$SLACK_POSTS")"
+fi
+file $((NOW + 60))
+if [ "$(labels_of 0)" = "label-broken,label-fleet,label-hands" ]; then
+    pass "the next filer run labels it needs/hands"
+else
+    fail "not labelled: $(labels_of 0) / $(cat "$WORK/sync.out")"
+fi
+
+printf '\n── Verdicts that must NOT file\n'
+
+reset
+alerts "$UFW"
+plan none "—"
+poll
+file "$NOW"
+if [ "$(runs)" = 1 ] && [ ! -e "$HANDOFF/$KEY" ] && [ "$(issues_total)" = 0 ] &&
+   verdict_posted ':white_check_mark: *No action needed.*'; then
+    pass "none: investigated, nothing filed, and the post says no action is needed"
+else
+    fail "none leaked (handoff=$(ls "$HANDOFF" 2>&1), issues=$(issues_total)) / $(head -c 300 "$SLACK_POSTS")"
 fi
 
 reset
@@ -295,15 +335,35 @@ else
     fail "a stale hand-off reopened the issue"
 fi
 
-# The fault returns and is re-investigated, now judged host-action.
+# The fault returns and is re-investigated, now judged benign.
 alerts "$UFW"
-plan host-action "—"
+plan none "—"
 poll
 file $((NOW + CLOSE + 2 * HOUR))
 if [ ! -e "$HANDOFF/$KEY" ] && [ "$(ops issueCreate)" = 0 ]; then
-    pass "a re-investigation judged host-action clears the old hand-off and files nothing"
+    pass "a re-investigation judged none clears the old hand-off and files nothing"
 else
     fail "old repo-change verdict outlived the new plan (handoff=$(ls "$HANDOFF" 2>&1), creates=$(ops issueCreate))"
+fi
+
+printf '\n── The verdict line, for every verdict\n'
+
+# verdict_line alone, from the rendered script: the repo-change cases need a
+# Build check stamp this test's missing clone cannot pass.
+sed -n '/^verdict_line() {/,/^}/p' "$WORK/investigate.sh" > "$WORK/verdict.sh"
+# shellcheck disable=SC2016  # literal: written for another shell to expand
+vl() {
+    "$SH" -c '. "$1"; verdict_line "$2"' _ "$WORK/verdict.sh" "$(printf '# Lamp plug offline\n\n- **Action:** %s\n- **Build check:** %s\n' "$1" "$2")"
+}
+if [ -s "$WORK/verdict.sh" ] &&
+   [ "$(vl repo-change passed)" = ":wrench: *The builder is on it.* You will get a PR to review. Until then, repeat alerts for this need nothing from you." ] &&
+   vl repo-change "failed — confidence is medium" | grep -qF ':bust_in_silhouette: *Needs your decision:* the fix is a repo change the builder will not attempt (Build check: failed — confidence is medium)' &&
+   vl host-action "n/a" | grep -qF ':bust_in_silhouette: *Needs you:* Lamp plug offline.' &&
+   vl none "n/a" | grep -qF ':white_check_mark: *No action needed.*' &&
+   vl "" "" | grep -qF ':bust_in_silhouette: *Needs you:* the plan gave no verdict (Action: missing)'; then
+    pass "builder on it / needs your decision / needs you / no action / no verdict"
+else
+    fail "verdict lines: [$(vl repo-change passed)] [$(vl repo-change failed)] [$(vl host-action n/a)] [$(vl none n/a)] [$(vl "" "")]"
 fi
 
 printf '\n── Keys the filer must not take from a hand-off\n'

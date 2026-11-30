@@ -410,10 +410,36 @@
         - logging_token is defined and logging_token != ''
         - alert_token is defined and alert_token != ''
 
+    # The same script with --needs-digest: reads Linear, posts to Slack with
+    # agent.env's webhook, writes nothing to Linear.
+    - name: Configure the morning "Needs you" list cron job
+      become: true
+      ansible.builtin.cron:
+        name: "Needs you: morning list from Linear"
+        minute: "{{ agent_needs_digest_minute }}"
+        hour: "{{ agent_needs_digest_hour }}"
+        job: >
+          {{ agent_lib_dir }}/enhanced_monitoring_wrapper
+          --monitoring-name=fleet_needs_digest
+          --state-file={{ agent_linear_state_dir }}/needs_digest_wrapper_state.json
+          --heartbeat-interval=daily
+          --notify-fixed=true
+          {{ logging_token }}
+          {{ alert_token }}
+          {{ agent_lib_dir }}/fleet_linear_sync.sh --needs-digest
+          >> {{ agent_linear_log }} 2>&1
+        user: root
+      when:
+        - logging_token is defined and logging_token != ''
+        - alert_token is defined and alert_token != ''
+
 - name: Remove the Linear filer cron job when disabled
   become: true
+  loop:
+    - "Fleet findings to Linear (agent/fleet)"
+    - "Needs you: morning list from Linear"
   ansible.builtin.cron:
-    name: "Fleet findings to Linear (agent/fleet)"
+    name: "{{ item }}"
     user: root
     state: absent
   when: not (enable_agent_linear_sync | bool)

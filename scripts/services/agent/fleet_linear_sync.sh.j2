@@ -14,6 +14,11 @@
 #   finding gone, host NOT observed      -> nothing. A host that went dark
 #                                           proves nothing about its findings
 #
+# It then sets at most one needs/* label on each open issue, from facts it can
+# check: what Ignacio must do now, if anything (see "Needs you" below). With
+# --needs-digest it reconciles nothing and posts the morning list of those
+# issues to #home-alerts instead, or nothing when the list is empty.
+#
 # One issue per incident key (host.subject), the same key investigate.sh
 # bills by — derived here with the same incident_subjects.py and the same
 # normaliser, so the issue and the Tier 2 incident cannot disagree. Tier 2
@@ -56,6 +61,15 @@ BUILDER_LOGIN="{{ agent_builder_login }}"
 BUILDER_REPO="{{ agent_builder_repo }}"
 MERGED_GRACE_SECONDS=$(( {{ agent_builder_merged_grace_hours }} * 3600 ))
 STALE_AFTER_SECONDS={{ agent_linear_stale_after_seconds }}
+# What an open issue needs from Ignacio: one label of the needs group, which
+# Linear makes single-select. See "Needs you" below.
+NEEDS_LAPTOP_ID="{{ agent_linear_needs_laptop_label_id }}"
+NEEDS_HANDS_ID="{{ agent_linear_needs_hands_label_id }}"
+NEEDS_DECISION_ID="{{ agent_linear_needs_decision_label_id }}"
+BUILDER_LABEL_ID="{{ agent_linear_builder_label_id }}"
+UNEXPLAINED_AFTER_SECONDS=$(( {{ agent_linear_unexplained_after_hours }} * 3600 ))
+# The morning list posts with agent.env's alert webhook (root:infra, 0640).
+ENV_FILE="{{ agent_env_file }}"
 
 MARKER_SUBTITLE="fleet incident"
 SWEEP_STATE="$AGENT_DIR/sweep_state.json"
@@ -64,6 +78,8 @@ HANDOFF_DIR="$AGENT_DIR/handoff"
 INCIDENT_QUIET_SECONDS=$(( {{ agent_incident_quiet_hours }} * 3600 ))
 POSTED_DIR="$STATE_DIR/posted"
 PRS_POSTED_DIR="$STATE_DIR/builder_prs"
+# needs/<identifier>: the label this run set, then the reason the list shows.
+NEEDS_DIR="$STATE_DIR/needs"
 
 # The clock is injectable so the 24 h close can be proven without waiting.
 NOW=${FLEET_LINEAR_NOW:-$(date +%s)}
@@ -85,21 +101,31 @@ is_number() {
     case "${1:-}" in ''|*[!0-9]*) return 1 ;; esac
 }
 
+MODE=sync
+case "${1:-}" in
+    '') ;;
+    --needs-digest) MODE=digest ;;
+    *) die "unknown argument '$1' (none, or --needs-digest)" ;;
+esac
+_tab=$(printf '\t')
+
 # ── Preconditions: refuse rather than reconcile against a guess ────────────
 
 [ -r "$AUTH_FILE" ] || die "no Linear credential at $AUTH_FILE"
-[ -r "$SUBJECTS_PY" ] || die "cannot read $SUBJECTS_PY"
-[ -r "$SWEEP_STATE" ] || die "no $SWEEP_STATE — has the Tier 1 sweep run since it learned to write one?"
+if [ "$MODE" = sync ]; then
+    [ -r "$SUBJECTS_PY" ] || die "cannot read $SUBJECTS_PY"
+    [ -r "$SWEEP_STATE" ] || die "no $SWEEP_STATE — has the Tier 1 sweep run since it learned to write one?"
 
-sweep_ts=$(jq -r '.timestamp_epoch // empty' "$SWEEP_STATE" 2>/dev/null)
-is_number "$sweep_ts" || die "$SWEEP_STATE has no usable timestamp"
-sweep_age=$((NOW - sweep_ts))
-# Stale state is a failure, not a quiet no-op: a filer that silently stops
-# reconciling looks exactly like a healthy fleet.
-[ "$sweep_age" -le "$STALE_AFTER_SECONDS" ] ||
-    die "sweep state is ${sweep_age}s old (limit ${STALE_AFTER_SECONDS}s) — Tier 1 has stopped writing it; reconciling nothing"
+    sweep_ts=$(jq -r '.timestamp_epoch // empty' "$SWEEP_STATE" 2>/dev/null)
+    is_number "$sweep_ts" || die "$SWEEP_STATE has no usable timestamp"
+    sweep_age=$((NOW - sweep_ts))
+    # Stale state is a failure, not a quiet no-op: a filer that silently stops
+    # reconciling looks exactly like a healthy fleet.
+    [ "$sweep_age" -le "$STALE_AFTER_SECONDS" ] ||
+        die "sweep state is ${sweep_age}s old (limit ${STALE_AFTER_SECONDS}s) — Tier 1 has stopped writing it; reconciling nothing"
+fi
 
-mkdir -p "$POSTED_DIR" "$PRS_POSTED_DIR" || die "cannot create $POSTED_DIR"
+mkdir -p "$POSTED_DIR" "$PRS_POSTED_DIR" "$NEEDS_DIR" || die "cannot create $STATE_DIR"
 
 WORK=$(mktemp -d) || die "mktemp failed"
 trap 'rm -rf "$WORK"' EXIT INT TERM
@@ -148,6 +174,78 @@ comment() {
         "$(jq -n --arg id "$1" --rawfile b "$2" '{i: {issueId: $id, body: $b}}')" > /dev/null
 }
 
+# ── The morning list (--needs-digest) ─────────────────────────────────────
+#
+# One Slack message a day to the watched channel: every open issue the machine
+# raised (agent/fleet) or built (builder) that carries a needs/* label, with
+# the reason the last sync run recorded for it. Nothing is posted when the
+# list is empty: a daily "nothing" teaches him to skip the message. His own
+# backlog issues carry needs/* as a standing attribute; they are not repeated
+# here. The count of open fleet incidents without a label says the rest is in
+# hand, so a repeat alert about one of them is not a question for him.
+
+if [ "$MODE" = digest ]; then
+    _hook=$(sed -n 's/^AGENT_SLACK_ALERT=//p' "$ENV_FILE" 2>/dev/null | head -1)
+    case "$_hook" in ''|*[!A-Za-z0-9/]*) die "no usable AGENT_SLACK_ALERT in $ENV_FILE" ;; esac
+    _resp=$(gql 'query($team: ID!, $labels: [ID!]!) {
+  issues(first: 100, filter: {
+    team: { id: { eq: $team } },
+    labels: { some: { id: { in: $labels } } },
+    state: { type: { nin: ["completed", "canceled"] } }
+  }) {
+    pageInfo { hasNextPage }
+    nodes { identifier title url labels { nodes { id } } }
+  }
+}' "$(jq -n --arg t "$TEAM_ID" --arg f "$FLEET_LABEL_ID" --arg b "$BUILDER_LABEL_ID" '{team: $t, labels: [$f, $b]}')") || exit 1
+
+    # "<rank>\t<identifier>\t<title>\t<url>": 1 laptop, 2 hands, 3 decision,
+    # 9 an agent/fleet issue that needs nothing. Slack's three control
+    # characters are escaped in the title, which comes from the sweep.
+    printf '%s' "$_resp" | jq -r --arg l "$NEEDS_LAPTOP_ID" --arg h "$NEEDS_HANDS_ID" \
+        --arg d "$NEEDS_DECISION_ID" --arg f "$FLEET_LABEL_ID" '
+      .issues.nodes[] | [.labels.nodes[]?.id] as $ids
+      | (if ($ids | index($l)) then 1 elif ($ids | index($h)) then 2
+         elif ($ids | index($d)) then 3 elif ($ids | index($f)) then 9 else empty end) as $r
+      | [$r, .identifier,
+         (.title | gsub("[\t\n]"; " ") | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")),
+         .url] | @tsv' | sort -t "$_tab" -k1,1n -k2,2 > "$WORK/digest" ||
+        die "could not read the issues Linear returned"
+
+    _n=$(awk -F '\t' '$1 < 9' "$WORK/digest" | wc -l | tr -d ' ')
+    _handled=$(awk -F '\t' '$1 == 9' "$WORK/digest" | wc -l | tr -d ' ')
+    if [ "$_n" -eq 0 ]; then
+        echo "needs digest: nothing needs you ($_handled open fleet incident(s) in hand); nothing posted"
+        exit 0
+    fi
+    {
+        printf ':bust_in_silhouette: *Needs you (%s).* Anything not listed here, the fleet is handling.\n' "$_n"
+        _last=""
+        while IFS="$_tab" read -r _r _ref _title _url; do
+            case "$_r" in 1) _h="At the laptop" ;; 2) _h="With your hands" ;; 3) _h="Your decision" ;; *) continue ;; esac
+            [ "$_h" = "$_last" ] || printf '\n*%s*\n' "$_h"
+            _last=$_h
+            printf '• <%s|%s> %s\n' "$_url" "$_ref" "$_title"
+            _why=$(sed -n 2p "$NEEDS_DIR/$_ref" 2>/dev/null | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
+            [ -z "$_why" ] || printf '      %s\n' "$_why"
+        done < "$WORK/digest"
+        [ "$_handled" -eq 0 ] ||
+            printf '\n:wrench: %s more open fleet incident(s) are being built or clearing on their own. Their alerts need nothing from you.\n' "$_handled"
+        [ "$(printf '%s' "$_resp" | jq -r '.issues.pageInfo.hasNextPage')" = false ] ||
+            printf '\n_More than 100 open issues: this list may be incomplete._\n'
+    } > "$WORK/digest_text"
+
+    jq -n --rawfile t "$WORK/digest_text" '{text: $t}' > "$WORK/slack_body" ||
+        die "could not build the Slack message"
+    # The webhook is a credential: it reaches curl in a config FILE, never in
+    # argv, which /proc shows to every account on the box.
+    printf 'url = "https://hooks.slack.com/services/%s"\n' "$_hook" > "$WORK/slack.cfg"
+    _sr=$(curl -sS --max-time 15 -K "$WORK/slack.cfg" -H 'Content-Type: application/json' \
+        --data-binary @"$WORK/slack_body" 2>&1) || die "Slack unreachable: $(printf '%s' "$_sr" | head -c 200)"
+    [ "$_sr" = ok ] || die "Slack refused the morning list: $(printf '%s' "$_sr" | head -c 200)"
+    echo "needs digest: posted $_n item(s); $_handled open fleet incident(s) in hand"
+    exit 0
+fi
+
 # ── What the sweep says now ───────────────────────────────────────────────
 
 # Rows "<raw key>\t<host>\t<finding>", keyed by the shared definition.
@@ -165,7 +263,6 @@ printf 'fleet\nresolver\n' >> "$WORK/observed"
 
 mkdir "$WORK/findings"
 : > "$WORK/current"
-_tab=$(printf '\t')
 while IFS="$_tab" read -r _raw _host _line; do
     [ -n "$_raw" ] || continue
     _k=$(incident_key "$_raw")
@@ -219,7 +316,7 @@ open_issues=$(gql 'query($team: ID!, $label: ID!) {
     state: { type: { nin: ["completed", "canceled"] } }
   }) {
     pageInfo { hasNextPage }
-    nodes { id identifier attachments { nodes { url subtitle metadata } } }
+    nodes { id identifier createdAt labels { nodes { id } } attachments { nodes { url subtitle metadata } } }
   }
 }' "$(jq -n --arg t "$TEAM_ID" --arg l "$FLEET_LABEL_ID" '{team: $t, label: $l}')") || exit 1
 
@@ -235,6 +332,13 @@ printf '%s' "$open_issues" | jq -r --arg base "$URL_BASE" --arg st "$MARKER_SUBT
   | [(.url | ltrimstr($base)), $i.id, $i.identifier,
      ((.metadata.absent_since // "") | tostring)]
   | @tsv' > "$WORK/linear"
+
+# "<issue id>\t<created epoch or empty>\t<label ids, comma-separated>", for
+# the needs labels below.
+printf '%s' "$open_issues" | jq -r '.issues.nodes[]
+  | [.id, (try (.createdAt | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601 | tostring) catch ""),
+     ([.labels.nodes[]?.id] | join(","))] | @tsv' > "$WORK/meta" ||
+    die "could not read the issues Linear returned"
 
 issue_field() {
     # issue_field <key> <column> — first open issue for key
@@ -264,7 +368,7 @@ while read -r key; do
         title=$(printf '%s: %s' "$key" "${first#*: }" | cut -c1-120)
         if grep -qxF "$key" "$WORK/alerts"; then
             {
-                printf 'Alert in #home-alerts on **%s**, incident key `%s`. Tier 2 investigated it and judged the durable fix to be a change to the repo.\n\n```\n' "$host" "$key"
+                printf 'Alert in #home-alerts on **%s**, incident key `%s`. Tier 2 investigated it and judged that something must change: the repo, or the host by hand. Its plan says which.\n\n```\n' "$host" "$key"
                 cat "$WORK/findings/$key"
                 printf '```\n\n'
                 printf 'Machine-owned (`agent/fleet`): agent-lxc opened this and closes it once no alert has named the key for %sh, and then %sh more on sweeps that could see the host. The Tier 2 plan arrives as a comment. Remove `agent/fleet` to adopt it.\n\n' "$((INCIDENT_QUIET_SECONDS / 3600))" "$((CLOSE_AFTER_SECONDS / 3600))"
@@ -375,11 +479,29 @@ done < "$WORK/active"
 # that merged and did not hold is the builder's judgement failing, which is a
 # human's call (TODO 51).
 
-prs_posted=0 prs_failed=""
-if [ -s "$WORK/linear" ]; then
+# The builder's own tasks (label builder): his issues, not the machine's, so
+# only their needs label is ever touched, below. "<issue id>\t<identifier>\t
+# <label ids>". One carrying agent/fleet too is a fault, handled above.
+tasks=$(gql 'query($team: ID!, $labels: [ID!]!) {
+  issues(first: 100, filter: {
+    team: { id: { eq: $team } },
+    labels: { some: { id: { in: $labels } } },
+    state: { type: { nin: ["completed", "canceled"] } }
+  }) {
+    nodes { id identifier labels { nodes { id } } }
+  }
+}' "$(jq -n --arg t "$TEAM_ID" --arg b "$BUILDER_LABEL_ID" '{team: $t, labels: [$b]}')") || exit 1
+printf '%s' "$tasks" | jq -r --arg f "$FLEET_LABEL_ID" '.issues.nodes[]
+  | [.labels.nodes[]?.id] as $ids | select($ids | index($f) | not)
+  | [.id, .identifier, ($ids | join(","))] | @tsv' > "$WORK/tasks" ||
+    die "could not read the builder tasks Linear returned"
+
+prs_posted=0 prs_failed="" pulls_ok=0
+if [ -s "$WORK/linear" ] || [ -s "$WORK/tasks" ]; then
     if curl -sS --max-time 30 -H 'Accept: application/vnd.github+json' \
         "$PULLS_URL" > "$WORK/pulls" 2> "$WORK/pulls_err" &&
        jq -e 'type == "array"' "$WORK/pulls" > /dev/null 2>&1; then
+        pulls_ok=1
         while IFS="$_tab" read -r key id ref absent; do
             [ -n "$ref" ] || continue
             jq -r --arg b "builder/fleet-${ref#*-}" --arg u "$BUILDER_LOGIN" --arg r "$BUILDER_REPO" '
@@ -421,6 +543,192 @@ if [ -s "$WORK/linear" ]; then
     fi
 fi
 
-echo "linear sync: $(wc -l < "$WORK/current" | tr -d ' ') incident(s) now ($(wc -l < "$WORK/alerts" | tr -d ' ') from alerts); opened $opened, kept $kept, cleared $cleared, marked absent $marked, waiting $waiting, closed $closed, unobserved $unobserved, plans posted $posted, builder PRs posted $prs_posted"
+# ── Needs you: at most one needs/* label per issue, from facts ────────────
+#
+# The list Ignacio reads is "open issues the machine raised or built that
+# carry a needs/* label" (--needs-digest posts it each morning). Each label is
+# derived here from things a script can check, never from the model's
+# wording, and the reason is kept for the list:
+#
+#   builder PR open, a fix            laptop    review, merge, deploy; it names
+#                                               the incident it fixes, so its
+#                                               repeat alerts need nothing
+#   builder PR open, a hand-back      decision  fix it by hand, or close it
+#   PR merged, still failing after    decision  not deployed, or it did not
+#     the grace period                          fix the fault
+#   PR closed unmerged, still failing decision  he refused the fix; the
+#                                               builder will not try again
+#   no PR, plan Action host-action    hands     the plan says what to do
+#   no PR, plan repo-change passed,   decision  the builder is stuck
+#     and no PR for UNEXPLAINED_AFTER
+#   no plan, failing for              decision  nothing has explained it
+#     UNEXPLAINED_AFTER
+#   plan with no known verdict        decision
+#   anything else                     none      the machine is on it, or the
+#                                               fault cleared; it closes itself
+#
+# hands and decision hold only while the fault is present, so a fixed lamp
+# drops off the list once its incident goes quiet. A builder task (label
+# builder) is his own issue: the machine adds what its PR needs and never takes
+# away a label it did not derive. Without the PR list (GitHub unreachable) no
+# label moves: a missing PR must not read as "no PR".
+
+needs_set=0
+if [ "$pulls_ok" = 1 ]; then
+    # newest_pr <identifier> — "<url>\t<title>\t<merged epoch or ->\t<state>"
+    # of the builder's newest PR for that issue (GitHub lists newest first).
+    # Never an empty field: a tab is whitespace to read, so two in a row
+    # collapse and shift every later field.
+    newest_pr() {
+        jq -r --arg b "builder/fleet-${1#*-}" --arg u "$BUILDER_LOGIN" --arg r "$BUILDER_REPO" '
+            [.[] | select(.head.ref == $b and .user.login == $u and .head.repo.full_name == $r)]
+            | first // empty
+            | [.html_url, (.title | gsub("[\t\n]"; " ")),
+               (if .merged_at then (.merged_at | fromdateiso8601 | tostring) else "-" end),
+               (.state // "open")] | @tsv' "$WORK/pulls"
+    }
+    since_txt() {
+        date -u -d "@$1" '+%d %b %H:%M UTC' 2>/dev/null || date -u -r "$1" '+%d %b %H:%M UTC'
+    }
+    plan_header() {
+        sed -n "s/^- \*\*$2:\*\*[[:space:]]*//p" "$1" | head -1 | tr -d '\r'
+    }
+    needs_name() {
+        case "$1" in
+            "$NEEDS_LAPTOP_ID") echo needs/laptop ;;
+            "$NEEDS_HANDS_ID") echo needs/hands ;;
+            "$NEEDS_DECISION_ID") echo needs/decision ;;
+            *) echo none ;;
+        esac
+    }
+    forget_needs() {
+        # forget_needs <identifier> — drop the recorded reason, if any.
+        case "${1:-}" in ''|*/*|.*) return 0 ;; esac
+        rm -f "$NEEDS_DIR/${1:?}"
+    }
+
+    # pr_needs <identifier> <incident key or empty> <since epoch> — sets WANT
+    # and WHY from the newest PR; returns 1 when the issue has no PR.
+    pr_needs() {
+        _pr=$(newest_pr "$1")
+        [ -n "$_pr" ] || return 1
+        IFS="$_tab" read -r _url _ptitle _merged _state <<EOF
+$_pr
+EOF
+        case "$_url" in https://github.com/*/pull/[0-9]*) ;; *) return 1 ;; esac
+        _present=0
+        [ -n "$2" ] && grep -qxF "$2" "$WORK/current" && _present=1
+        case "$_ptitle" in
+            '[hand-back]'*)
+                if ! is_number "$_merged" && [ "$_state" = open ]; then
+                    WANT=$NEEDS_DECISION_ID
+                    WHY="The builder gave up: $_url says why. Fix it yourself, or close this issue."
+                fi ;;
+            *)
+                if is_number "$_merged"; then
+                    if [ "$_present" = 1 ] && [ $((NOW - _merged)) -ge "$MERGED_GRACE_SECONDS" ]; then
+                        WANT=$NEEDS_DECISION_ID
+                        WHY="$_url was merged $(((NOW - _merged) / 3600))h ago and \`$2\` still fails: not deployed, or it did not fix the fault."
+                    fi
+                elif [ "$_state" = open ]; then
+                    WANT=$NEEDS_LAPTOP_ID
+                    if [ -n "$2" ]; then
+                        WHY="Review and merge $_url, then deploy it. It fixes \`$2\`, failing since $(since_txt "$3"): its alerts until then need nothing from you."
+                    else
+                        WHY="Review and merge $_url, then deploy it."
+                    fi
+                elif [ "$_present" = 1 ]; then
+                    WANT=$NEEDS_DECISION_ID
+                    WHY="$_url was closed without merging and \`$2\` still fails. The builder will not try again."
+                fi ;;
+        esac
+        return 0
+    }
+
+    # fault_needs <key> <identifier> <created epoch> — sets WANT and WHY.
+    fault_needs() {
+        WANT="" WHY="" _opened="" _seen="" _plan=""
+        [ -f "$INCIDENT_DIR/$1" ] && read -r _opened _seen _plan < "$INCIDENT_DIR/$1"
+        is_number "$_opened" || _opened=$3
+        is_number "$_opened" || _opened=$NOW
+        pr_needs "$2" "$1" "$_opened" && return 0
+        grep -qxF "$1" "$WORK/current" || return 0
+        _age=$((NOW - _opened))
+        if [ -z "$_plan" ] || [ "$_plan" = - ] || [ ! -r "$_plan" ]; then
+            if [ "$_age" -ge "$UNEXPLAINED_AFTER_SECONDS" ]; then
+                WANT=$NEEDS_DECISION_ID
+                WHY="\`$1\` has failed for $((_age / 3600))h and nothing has explained it: no Tier 2 plan."
+            fi
+            return 0
+        fi
+        _action=$(plan_header "$_plan" Action | awk '{print $1}')
+        case "$_action" in
+            host-action)
+                WANT=$NEEDS_HANDS_ID
+                WHY="$(sed -n 's/^#[[:space:]]*//p' "$_plan" | head -1 | cut -c1-200). The plan on this issue says what to do. Last seen $(since_txt "${_seen:-$_opened}")." ;;
+            repo-change)
+                # A plan that failed the Build check is handed back by the
+                # builder within the hour, and that PR decides.
+                [ "$(plan_header "$_plan" 'Build check')" = passed ] || return 0
+                _pm=$(date -r "$_plan" +%s 2>/dev/null) || return 0
+                if [ $((NOW - _pm)) -ge "$UNEXPLAINED_AFTER_SECONDS" ]; then
+                    WANT=$NEEDS_DECISION_ID
+                    WHY="Its plan passed the Build check $(((NOW - _pm) / 3600))h ago and the builder has opened no PR."
+                fi ;;
+            none) ;;
+            *)
+                WANT=$NEEDS_DECISION_ID
+                WHY="The Tier 2 plan gave no verdict (Action: ${_action:-missing}). Read it on this issue." ;;
+        esac
+    }
+
+    # apply_needs <issue id> <identifier> <label ids csv> <fault|task>
+    apply_needs() {
+        # Labels missing from the response must not become "no labels": the
+        # write below replaces the whole set and would strip agent/fleet.
+        case ",$3," in
+            *",$FLEET_LABEL_ID,"*|*",$BUILDER_LABEL_ID,"*) ;;
+            *) echo "WARN: $2 came back without its labels; its needs label is left alone" >&2; return 0 ;;
+        esac
+        _cur=""
+        for _l in "$NEEDS_LAPTOP_ID" "$NEEDS_HANDS_ID" "$NEEDS_DECISION_ID"; do
+            case ",$3," in *",$_l,"*) _cur=$_l ;; esac
+        done
+        if [ -z "$WANT" ] && { [ "$4" = task ] || [ -z "$_cur" ]; }; then
+            forget_needs "$2"
+            return 0
+        fi
+        [ -z "$WANT" ] || printf '%s\n%s\n' "$WANT" "$WHY" > "$NEEDS_DIR/$2"
+        [ "$WANT" = "$_cur" ] && return 0
+        printf '%s' "$3" | tr ',' '\n' | grep -vxF -e "$NEEDS_LAPTOP_ID" -e "$NEEDS_HANDS_ID" \
+            -e "$NEEDS_DECISION_ID" -e '' > "$WORK/labels"
+        [ -z "$WANT" ] || printf '%s\n' "$WANT" >> "$WORK/labels"
+        mutate issueUpdate \
+            'mutation($id: String!, $i: IssueUpdateInput!) { issueUpdate(id: $id, input: $i) { success } }' \
+            "$(jq -R . "$WORK/labels" | jq -s --arg id "$1" '{id: $id, i: {labelIds: .}}')" > /dev/null || exit 1
+        [ -n "$WANT" ] || forget_needs "$2"
+        echo "$2: $(needs_name "$_cur") -> $(needs_name "$WANT")${WHY:+ — $WHY}"
+        needs_set=$((needs_set + 1))
+    }
+
+    while IFS="$_tab" read -r key id ref absent; do
+        [ -n "$id" ] || continue
+        # An issue opened by this run is not in the list Linear returned; the
+        # next run labels it.
+        _m=$(awk -F '\t' -v i="$id" '$1 == i { print $2 "," $3; exit }' "$WORK/meta")
+        [ -n "$_m" ] || continue
+        fault_needs "$key" "$ref" "${_m%%,*}"
+        apply_needs "$id" "$ref" "${_m#*,}" fault
+    done < "$WORK/linear"
+
+    while IFS="$_tab" read -r id ref labels; do
+        [ -n "$id" ] || continue
+        WANT="" WHY=""
+        pr_needs "$ref" "" "$NOW" || continue
+        apply_needs "$id" "$ref" "$labels" task
+    done < "$WORK/tasks"
+fi
+
+echo "linear sync: $(wc -l < "$WORK/current" | tr -d ' ') incident(s) now ($(wc -l < "$WORK/alerts" | tr -d ' ') from alerts); opened $opened, kept $kept, cleared $cleared, marked absent $marked, waiting $waiting, closed $closed, unobserved $unobserved, plans posted $posted, builder PRs posted $prs_posted, needs labels moved $needs_set"
 [ -z "$prs_failed" ] || die "$prs_failed"
 exit 0

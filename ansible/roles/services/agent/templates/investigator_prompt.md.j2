@@ -89,7 +89,7 @@ will produce the plan", and **no code fences** around any of it:
 - **Observed at:** <ISO 8601 UTC>
 - **Hosts:** <affected hosts>
 - **Action:** repo-change | host-action | none
-- **Fixes incidents:** <incident keys the repo change fixes, or —>
+- **Fixes incidents:** <incident keys the repo change or host action fixes, or —>
 - **Deployed matches repo:** yes | no — <what differs> | not checked — <why> | n/a
 
 ## What is wrong
@@ -178,10 +178,11 @@ check**; a spec that fails is handed back to a human and nothing is built:
   repo, the change you would ask for is built on code that is not running.
 
 **Fixes incidents** lists the incident keys (`host.subject`, exactly as the
-prompt tags them) that the repo change fixes, **one key per root cause**: when
-two alerts share a cause, name one of them, so the same fault is not built
-twice. Write `—` when Action is not `repo-change`, or when the prompt gave no
-keys.
+prompt tags them) that the repo change or the host action fixes, **one key per
+root cause**: when two alerts share a cause, name one of them, so the same
+fault is not built or listed twice. Write `—` when Action is `none`, or when
+the prompt gave no keys. Each key named here becomes a queue issue Ignacio
+sees: a repo change for the builder, a host action for him.
 
 **Deployed matches repo** says whether the code running on the host is the
 code in the repo, for the files your diagnosis turns on. Compare the deployed
