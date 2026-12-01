@@ -502,7 +502,10 @@ digest() {
 python3 - "$FAKE_LINEAR_DB" <<'PY'
 import json, sys
 db = json.load(open(sys.argv[1]))
-db["issues"][0]["title"] = "cobra.disk-usage-threshold: disk usage 91% <threshold> & more"
+db["issues"][0]["title"] = "cobra.disk-usage-threshold: :x: ALERT *Output:* ```=== disk usage 91%"
+for i in db["issues"]:
+    if i["identifier"] == "PER-950":
+        i["title"] = "task 950 <x> & `y`"
 db["issues"][0]["labelIds"] = ["label-fleet", "label-broken", "label-decision"]
 db["issues"].append({"id": "iss-quiet", "identifier": "PER-960", "title": "quiet", "teamId": "team-per",
     "labelIds": ["label-fleet", "label-broken"], "state_type": "unstarted", "attachments": [], "comments": []})
@@ -518,16 +521,23 @@ else
     fail "digest: rc=$RC $(cat "$WORK/out") / $(cat "$FAKE_LINEAR_LOG")"
 fi
 if awk '/^\*At the laptop\*$/{a=NR} /^\*Your decision\*$/{d=NR} END{exit !(a && d && a < d)}' "$FAKE_SLACK_LOG" &&
-   grep -q "PER-950> task 950$" "$FAKE_SLACK_LOG" &&
+   grep -q "PER-950> task 950 " "$FAKE_SLACK_LOG" &&
    grep -q "^      Review and merge https://github.com/o/r/pull/31, then deploy it.$" "$FAKE_SLACK_LOG"; then
     pass "grouped laptop first, each item with its reason"
 else
     fail "layout: $(cat "$FAKE_SLACK_LOG")"
 fi
-if grep -q "disk usage 91% &lt;threshold&gt; &amp; more" "$FAKE_SLACK_LOG"; then
-    pass "Slack's control characters in a title are escaped"
+# shellcheck disable=SC2016  # literal backticks, not an expansion
+if grep -q '> `cobra.disk-usage-threshold`$' "$FAKE_SLACK_LOG" && ! grep -q "ALERT" "$FAKE_SLACK_LOG"; then
+    pass "a fleet incident shows its key as code, not the raw alert"
 else
-    fail "unescaped: $(grep disk "$FAKE_SLACK_LOG")"
+    fail "fleet line: $(grep -n "" "$FAKE_SLACK_LOG")"
+fi
+# shellcheck disable=SC2016  # literal backticks, not an expansion
+if grep -q 'PER-950> task 950 &lt;x&gt; &amp;  y $' "$FAKE_SLACK_LOG" && ! grep -q '`y`' "$FAKE_SLACK_LOG"; then
+    pass "a task title is escaped for Slack and loses its backticks"
+else
+    fail "unescaped: $(grep 950 "$FAKE_SLACK_LOG")"
 fi
 if grep -q "^:wrench: 1 more open fleet incident(s) are being built or clearing on their own" "$FAKE_SLACK_LOG" &&
    ! grep -q "my backlog" "$FAKE_SLACK_LOG"; then

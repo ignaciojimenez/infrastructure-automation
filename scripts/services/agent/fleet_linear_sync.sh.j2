@@ -199,15 +199,21 @@ if [ "$MODE" = digest ]; then
 }' "$(jq -n --arg t "$TEAM_ID" --arg f "$FLEET_LABEL_ID" --arg b "$BUILDER_LABEL_ID" '{team: $t, labels: [$f, $b]}')") || exit 1
 
     # "<rank>\t<identifier>\t<title>\t<url>": 1 laptop, 2 hands, 3 decision,
-    # 9 an agent/fleet issue that needs nothing. Slack's three control
-    # characters are escaped in the title, which comes from the sweep.
+    # 9 an agent/fleet issue that needs nothing. An agent/fleet title is
+    # "<key>: <raw alert>", and the alert is unreadable on a phone (its
+    # backticks open a code block that swallows the rest), so the line shows
+    # the key alone, as code; a builder task shows its title without
+    # backticks. Slack's three control characters are escaped either way.
     printf '%s' "$_resp" | jq -r --arg l "$NEEDS_LAPTOP_ID" --arg h "$NEEDS_HANDS_ID" \
         --arg d "$NEEDS_DECISION_ID" --arg f "$FLEET_LABEL_ID" '
       .issues.nodes[] | [.labels.nodes[]?.id] as $ids
       | (if ($ids | index($l)) then 1 elif ($ids | index($h)) then 2
          elif ($ids | index($d)) then 3 elif ($ids | index($f)) then 9 else empty end) as $r
+      | (.title | gsub("[\t\n`]"; " ")) as $t
+      | (if ($ids | index($f)) then "`" + ($t | split(": ")[0] | .[0:100]) + "`"
+         else ($t | if length > 100 then .[0:99] + "…" else . end) end) as $shown
       | [$r, .identifier,
-         (.title | gsub("[\t\n]"; " ") | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")),
+         ($shown | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")),
          .url] | @tsv' | sort -t "$_tab" -k1,1n -k2,2 > "$WORK/digest" ||
         die "could not read the issues Linear returned"
 
