@@ -70,6 +70,9 @@ RIG_TIMEOUT={{ builder_rig_timeout_seconds }}
 # and on which container. A change to any other function is reported in the PR
 # as not exercised. See "The rig" below.
 RIG_FUNCTIONS="{% for f in builder_rig_functions %}{{ f }} {% endfor %}"
+# "<function>:<host> ..." from the inventory at deploy time: the hosts a PR's
+# deploy command names. See "How to deploy it" below.
+FUNCTION_HOSTS="{% for f in builder_function_hosts %}{{ f }} {% endfor %}"
 MAX_DIFF_LINES={{ builder_max_diff_lines }}
 # Who is asked to review every PR, so GitHub tells them it exists.
 REVIEWER="{{ builder_pr_reviewer }}"
@@ -354,6 +357,7 @@ rm -rf .builder
 # ── Deterministic limits on what the model produced ───────────────────────
 
 git add -A
+git diff --cached --name-only > "$JOB/changed"
 git diff --cached > "$JOB/diff.patch"
 [ -s "$JOB/diff.patch" ] || fail 3 "the model changed nothing and did not decline"
 # Code and tests are counted apart: a test is the proof, and reviewing it is
@@ -476,6 +480,90 @@ if [ ! -s "$JOB/rig_runs" ]; then
         fail 3 "rig_loop.sh failed" "$JOB/rig.log"
 fi
 
+# ── How to deploy it, and how to tell it worked ───────────────────────────
+#
+# Derived from the paths the change touches, never written by the model: a
+# wrong --tags is a green run that deployed nothing. Every service role tags
+# all its tasks with its own name, so --tags <role> is that role. services.yml
+# includes plex, samba and transmission for the media function under a `media`
+# tag that does NOT reach their tasks, so a media change names the inner role.
+#
+#   ansible/roles/services/<role>/...   -> <role>, on its function's hosts
+#   ansible/inventory/group_vars/<f>.yml -> every role of function <f>
+#   scripts/services/<dir>/<file>        -> the roles that name the file, else
+#                                           those that name its directory
+#   proxmox, opnsense (their platform role or scripts/services/<it>/)
+#                                        -> deploy_monitoring.yml --tags <it>,
+#                                           the play that carries that role
+#   scripts/common/...                   -> deploy_monitoring.yml (every host)
+#   tests/, docs/, *.md                  -> nothing to deploy
+#   anything else                        -> named in the PR: deploy by hand
+hosts_of() {
+    _h=""
+    for _e in $FUNCTION_HOSTS; do
+        [ "${_e%%:*}" = "$1" ] && _h="$_h${_h:+,}${_e#*:}"
+    done
+    printf '%s' "$_h"
+}
+function_of_role() { case "$1" in plex|samba|transmission) echo media ;; *) echo "$1" ;; esac; }
+roles_of_function() {
+    case "$1" in
+        media) echo "plex samba transmission" ;;
+        *) [ -d "ansible/roles/services/$1" ] && echo "$1" ;;
+    esac
+}
+: > "$JOB/deploy_pairs"     # "<function>\t<role>"
+: > "$JOB/deploy_manual"    # a path no command covers
+: > "$JOB/deploy_platform"  # proxmox | opnsense
+deploy_common=0
+while IFS= read -r p; do
+    case "$p" in
+        tests/*|docs/*) ;;
+        scripts/common/*) deploy_common=1 ;;
+        ansible/roles/services/*/*)
+            r=$(printf '%s' "$p" | cut -d/ -f4)
+            printf '%s\t%s\n' "$(function_of_role "$r")" "$r" >> "$JOB/deploy_pairs" ;;
+        ansible/inventory/group_vars/*/*) printf '%s\n' "$p" >> "$JOB/deploy_manual" ;;
+        ansible/inventory/group_vars/*.yml)
+            f=$(basename "$p" .yml)
+            roles=$(roles_of_function "$f")
+            [ -n "$roles" ] || { printf '%s\n' "$p" >> "$JOB/deploy_manual"; continue; }
+            for r in $roles; do printf '%s\t%s\n' "$f" "$r" >> "$JOB/deploy_pairs"; done ;;
+        scripts/services/proxmox/*|ansible/roles/platform/proxmox/*) echo proxmox >> "$JOB/deploy_platform" ;;
+        scripts/services/opnsense/*|ansible/roles/platform/opnsense/*) echo opnsense >> "$JOB/deploy_platform" ;;
+        scripts/services/*/*)
+            d=$(printf '%s' "$p" | cut -d/ -f3)
+            roles=$(grep -rlF "$p" ansible/roles/services 2>/dev/null | cut -d/ -f4 | sort -u)
+            [ -n "$roles" ] ||
+                roles=$(grep -rlF "scripts/services/$d/" ansible/roles/services 2>/dev/null | cut -d/ -f4 | sort -u)
+            [ -n "$roles" ] || { printf '%s\n' "$p" >> "$JOB/deploy_manual"; continue; }
+            for r in $roles; do printf '%s\t%s\n' "$(function_of_role "$r")" "$r" >> "$JOB/deploy_pairs"; done ;;
+        *.md) ;;
+        *) printf '%s\n' "$p" >> "$JOB/deploy_manual" ;;
+    esac
+done < "$JOB/changed"
+# One command per function: its hosts, every role the change touches there.
+: > "$JOB/deploy_cmds"
+for f in $(cut -f1 "$JOB/deploy_pairs" | sort -u); do
+    tags=$(awk -F '\t' -v f="$f" '$1 == f { print $2 }' "$JOB/deploy_pairs" | sort -u | paste -sd, -)
+    hosts=$(hosts_of "$f")
+    if [ -z "$hosts" ]; then
+        printf 'the %s role(s): no host in the inventory has primary_function %s\n' "$tags" "$f" >> "$JOB/deploy_manual"
+        continue
+    fi
+    printf 'ansible-playbook ansible/playbooks/services.yml --limit %s --tags %s\n' "$hosts" "$tags" >> "$JOB/deploy_cmds"
+done
+# The whole of deploy_monitoring.yml already runs the proxmox and opnsense plays.
+if [ "$deploy_common" = 1 ]; then
+    printf 'ansible-playbook ansible/playbooks/deploy_monitoring.yml\n' >> "$JOB/deploy_cmds"
+else
+    for t in $(sort -u "$JOB/deploy_platform"); do
+        printf 'ansible-playbook ansible/playbooks/deploy_monitoring.yml --tags %s\n' "$t" >> "$JOB/deploy_cmds"
+    done
+fi
+# A fault's incident key, from the description the filer wrote.
+incident_key=$(sed -n 's/.*incident key `\([^`]*\)`.*/\1/p' "$JOB/issue.md" | head -1)
+
 # ── Commit, push, draft PR ────────────────────────────────────────────────
 
 attempt=$(basename "$JOB" | sed 's/.*-//')
@@ -487,6 +575,18 @@ g commit --quiet -m "$ctype($TAG): ${subject:-builder change}" || die "commit fa
         printf 'For a task filed by hand in Linear (`builder` label); the title links this PR to it. Merging moves the issue to Done.\n\n'
     fi
     printf '%s\n\n' "$(head -c 4000 "$JOB/summary.md")"
+    # The plan itself, not a link: a Linear URL carries PER-<n>, which links
+    # the issue and closes it on merge (see the header). Collapsed, and fenced
+    # longer than any backtick run in it, so host output quoted in the plan
+    # renders as text: no links, no images.
+    if [ "$KIND" = fault ] && [ -s "$JOB/plan.md" ]; then
+        head -c 20000 "$JOB/plan.md" > "$JOB/plan.shown"
+        fence=$(awk '{ while (match($0, /`+/)) { if (RLENGTH > m) m = RLENGTH; $0 = substr($0, RSTART + RLENGTH) } }
+            END { n = (m < 3 ? 3 : m + 1); s = ""; for (i = 0; i < n; i++) s = s "`"; print s }' "$JOB/plan.shown")
+        printf '<details><summary>The Tier 2 plan this was built from</summary>\n\n%stext\n' "$fence"
+        cat "$JOB/plan.shown"
+        printf '\n%s\n\n</details>\n\n' "$fence"
+    fi
     printf '## Verification\n\n'
     printf -- '- Unit tests: `%s`\n' "$(tail -1 "$JOB/unit.log")"
     [ "$KIND" = fault ] && printf -- '- New tests fail on main, on an assertion: %s\n' "$asserted"
@@ -506,7 +606,25 @@ g commit --quiet -m "$ctype($TAG): ${subject:-builder change}" || die "commit fa
         printf -- '- **Not exercised in the rig:** %s. The rig is not known to converge it, so this change was never deployed before this PR.\n' "$rig_not_exercised"
     printf '\n'
     printf 'A rig PASS means "this deploys", not "this works": the rig vault is fake.\n\n'
-    printf -- '---\n'
+    printf '## Deploy, then check\n\n'
+    if [ -s "$JOB/deploy_cmds" ]; then
+        printf 'From the laptop, after merging:\n\n```sh\n'
+        cat "$JOB/deploy_cmds"
+        printf '```\n\nRun each command twice: the second run must report `changed=0` for every host.\n'
+    elif [ ! -s "$JOB/deploy_manual" ]; then
+        printf 'Nothing to deploy: the change touches only tests and docs.\n'
+    fi
+    if [ -s "$JOB/deploy_manual" ]; then
+        printf '\n**No command derived for:**\n\n'
+        sed 's/^/- `/; s/$/`/' "$JOB/deploy_manual"
+        printf '\nDeploy these by hand; nothing above covers them.\n'
+    fi
+    if [ "$KIND" = fault ] && [ -n "$incident_key" ]; then
+        printf '\nThe fix holds when `%s` stops appearing: no alert or sweep names it, and the filer closes the issue once it has been absent for a day. If it is still failing after the merge, the 08:30 list puts this issue under *Your decision*.\n' "$incident_key"
+    elif [ "$KIND" = task ]; then
+        printf '\nThen check the acceptance test in the task this PR'"'"'s title links.\n'
+    fi
+    printf '\n---\n'
     # Machine-readable, so "merged without edits" and cost per merged PR can be
     # computed from GitHub alone.
     printf 'builder-cost-usd: %s\nbuilder-attempt: %s\nbuilder-diff-lines: %s\nbuilder-test-lines: %s\n' "${cost:-unknown}" "$attempt" "$lines" "$test_lines"

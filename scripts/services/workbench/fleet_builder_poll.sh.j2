@@ -287,6 +287,8 @@ while read -r issue; do
     attempt=$((n + 1))
     job=$(new_job "$ref" "$attempt")
     printf '%s\n' "$kind" > "$job/kind"
+    # The plan alone too: the run quotes it in the PR (empty for a task).
+    printf '%s' "$plan" > "$job/plan.md"
     {
         printf '# %s: %s\n\n' "$ref" "$(printf '%s' "$issue" | jq -r '.title')"
         printf '%s\n\n' "$description"

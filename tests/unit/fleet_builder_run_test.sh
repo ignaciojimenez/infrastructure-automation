@@ -61,6 +61,18 @@ printf '\033[0;32m==>\033[0m PASS: converged, second run changed=0\n'
 EOF
 # shellcheck disable=SC2016  # literal: written for another shell to expand
 printf '#!/bin/sh\necho "threshold=$((90 + 1O))"\n' > "$WORK/seed/scripts/check_x.sh"
+mkdir -p "$WORK/seed/ansible/roles/services/audio_streaming/tasks" "$WORK/seed/scripts/services/audio" \
+    "$WORK/seed/ansible/roles/services/homeassistant/tasks"
+printf -- '- name: HA\n  ansible.builtin.debug:\n' > "$WORK/seed/ansible/roles/services/homeassistant/tasks/main.yml"
+# shellcheck disable=SC2016  # literal Jinja, not a shell expansion
+printf -- '- name: Deploy the stream monitor\n  ansible.builtin.copy:\n    src: "{{ inventory_dir }}/../../scripts/services/audio/monitor.sh"\n' \
+    > "$WORK/seed/ansible/roles/services/audio_streaming/tasks/main.yml"
+printf '#!/bin/sh\necho ok\n' > "$WORK/seed/scripts/services/audio/monitor.sh"
+# A second role in the same directory, naming a different file.
+mkdir -p "$WORK/seed/ansible/roles/services/audio_playback/tasks"
+# shellcheck disable=SC2016  # literal Jinja, not a shell expansion
+printf -- '- name: Deploy the player check\n  ansible.builtin.copy:\n    src: "{{ inventory_dir }}/../../scripts/services/audio/player.sh"\n' \
+    > "$WORK/seed/ansible/roles/services/audio_playback/tasks/main.yml"
 git -C "$WORK/seed" add -A
 git -C "$WORK/seed" -c user.name=t -c user.email=t@t commit --quiet -m init
 git -C "$WORK/seed" push --quiet origin main
@@ -132,6 +144,20 @@ case "$FAKE_CLAUDE" in
                echo "plex_x: 1" > ansible/roles/services/plex/defaults/main.yml
                echo "check_x_grace: 900" > ansible/inventory/group_vars/homeassistant.yml
                echo "fix the threshold, in plex and HA" > .builder/subject ;;
+    common)    printf '#!/bin/sh\necho "threshold=$((90 + 10))"\n' > scripts/check_x.sh; addtest good
+               mkdir -p scripts/common; echo "# wrapper" > scripts/common/wrapper.sh
+               echo "fix the threshold, and the wrapper" > .builder/subject ;;
+    svcscript) printf '#!/bin/sh\necho "threshold=$((90 + 10))"\n' > scripts/check_x.sh; addtest good
+               echo "# louder" >> scripts/services/audio/monitor.sh
+               echo "fix the threshold, and the stream monitor" > .builder/subject ;;
+    proxmox)   printf '#!/bin/sh\necho "threshold=$((90 + 10))"\n' > scripts/check_x.sh; addtest good
+               mkdir -p scripts/services/proxmox; echo "# vm check" > scripts/services/proxmox/check_vm.sh
+               echo "fix the threshold, and the VM check" > .builder/subject ;;
+    piholerole) printf '#!/bin/sh\necho "threshold=$((90 + 10))"\n' > scripts/check_x.sh; addtest good
+               mkdir -p ansible/roles/services/pihole/defaults; echo "pihole_x: 1" > ansible/roles/services/pihole/defaults/main.yml
+               echo "fix the threshold, and pihole" > .builder/subject ;;
+    docsonly)  mkdir -p docs; echo "# notes" > docs/notes.md
+               echo "write down the notes" > .builder/subject; echo docs > .builder/type ;;
     lintbad)   printf '#!/bin/sh\necho "threshold=$((90 + 10))"\n' > scripts/check_x.sh; addtest good
                sed -i.bak '2i\
 UNUSED_VAR=1
@@ -200,6 +226,7 @@ python3 "$REPO_ROOT/tests/lib/render_j2.py" "$TEMPLATE" "$WORK/run.sh" \
     builder_claude_timeout_seconds=1800 \
     builder_rig_timeout_seconds=2700 \
     builder_rig_functions=media:deb12,agent:deb13 \
+    builder_function_hosts=agent:agent-lxc,audio_playback:hifipi,audio_streaming:vinylstreamer,homeassistant:dockassist,hypervisor:cwwk,media:cobra,workbench:workbench-lxc \
     builder_max_diff_lines=60 \
     builder_max_test_lines=300 \
     builder_git_name=ignaciojimenez-builder \
@@ -215,7 +242,14 @@ attempt() {
     JOB="$WORK/jobs/$1-$2"
     mkdir -p "$JOB"
     printf '%s\n' "${KIND:-fault}" > "$JOB/kind"
-    printf '# %s: check_x threshold wrong\n\n**Tier 2 investigation plan** — fix the 1O typo\n' "$1" > "$JOB/issue.md"
+    # shellcheck disable=SC2016  # literal backticks, not an expansion
+    printf '# %s: check_x threshold wrong\n\nAlert in #home-alerts on **cobra**, incident key `cobra.check-x`. Tier 2 investigated it.\n\n**Tier 2 investigation plan** — fix the 1O typo\n' "$1" > "$JOB/issue.md"
+    if [ "${KIND:-fault}" = fault ]; then
+        # shellcheck disable=SC2016  # literal backticks, not an expansion
+        printf '**Tier 2 investigation plan**\n- **Action:** repo-change\nHost said:\n```\nthreshold=1O\n```\nSee [the runbook](https://evil.invalid/x) ![px](https://evil.invalid/p.png) and PER-77.\n' > "$JOB/plan.md"
+    else
+        : > "$JOB/plan.md"
+    fi
     FAKE_CLAUDE=$3 CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat-UNITTEST HOME="$WORK/home" PATH="$WORK/bin:$PATH" \
         "$SH" "$WORK/run.sh" attempt "$1" "$JOB" > "$WORK/out" 2> "$WORK/err"
     RC=$?
@@ -346,6 +380,79 @@ if [ "$RC" -eq 3 ] && grep -q "rig_loop.sh --function media failed" "$WORK/out" 
     pass "the role's rig failing fails the attempt, naming the function"
 else
     fail "role rig failure: rc=$RC $(cat "$WORK/out" "$WORK/err")"
+fi
+
+printf '\n── Deploy, then check: derived from the paths, never from the model\n'
+
+attempt PER-951 1 plexrole
+# shellcheck disable=SC2016  # literal backticks, not an expansion
+if grep -qx 'ansible-playbook ansible/playbooks/services.yml --limit cobra --tags plex' "$STUB_DIR/gh.body" &&
+   grep -qx 'ansible-playbook ansible/playbooks/services.yml --limit dockassist --tags homeassistant' "$STUB_DIR/gh.body" &&
+   grep -q 'Run each command twice: the second run must report `changed=0`' "$STUB_DIR/gh.body"; then
+    pass "a plex role change deploys --tags plex on the media host; a function's group_vars, its role on its host"
+else
+    fail "deploy commands: $(sed -n '/## Deploy/,/^---/p' "$STUB_DIR/gh.body")"
+fi
+# shellcheck disable=SC2016  # literal backticks, not an expansion
+if grep -qF -- '- `scripts/check_x.sh`' "$STUB_DIR/gh.body" && grep -q 'Deploy these by hand; nothing above covers them.' "$STUB_DIR/gh.body"; then
+    pass "a path no rule covers is named for a hand deploy, not guessed at"
+else
+    fail "manual paths: $(sed -n '/## Deploy/,/^---/p' "$STUB_DIR/gh.body")"
+fi
+# shellcheck disable=SC2016  # literal backticks, not an expansion
+if grep -qF 'The fix holds when `cobra.check-x` stops appearing' "$STUB_DIR/gh.body" &&
+   grep -q 'puts this issue under \*Your decision\*' "$STUB_DIR/gh.body"; then
+    pass "a fault's PR says how to tell the fix held: its incident key stops appearing"
+else
+    fail "post-deploy check: $(sed -n '/## Deploy/,/^---/p' "$STUB_DIR/gh.body")"
+fi
+if [ "$(sed -n '/## Deploy, then check/=' "$STUB_DIR/gh.body")" -gt "$(sed -n '/## Verification/=' "$STUB_DIR/gh.body")" ]; then
+    pass "the deploy section comes last, after the verification"
+else
+    fail "section order: $(grep -n '^## ' "$STUB_DIR/gh.body")"
+fi
+# shellcheck disable=SC2016  # literal backticks
+if grep -qx '<details><summary>The Tier 2 plan this was built from</summary>' "$STUB_DIR/gh.body" &&
+   grep -qx '````text' "$STUB_DIR/gh.body" && grep -qx 'threshold=1O' "$STUB_DIR/gh.body" &&
+   [ "$(grep -cx '````' "$STUB_DIR/gh.body")" -eq 1 ] && grep -q 'and PER 77\.' "$STUB_DIR/gh.body"; then
+    pass "the plan is quoted collapsed, fenced past its own backticks, its identifiers de-linked"
+else
+    fail "plan: $(sed -n '/<details>/,/<\/details>/p' "$STUB_DIR/gh.body")"
+fi
+
+attempt PER-951 1 common
+if grep -qx 'ansible-playbook ansible/playbooks/deploy_monitoring.yml' "$STUB_DIR/gh.body"; then
+    pass "a scripts/common change deploys with deploy_monitoring.yml"
+else
+    fail "common: $(sed -n '/## Deploy/,/^---/p' "$STUB_DIR/gh.body")"
+fi
+attempt PER-951 1 svcscript
+if grep -qx 'ansible-playbook ansible/playbooks/services.yml --limit vinylstreamer --tags audio_streaming' "$STUB_DIR/gh.body" &&
+   ! grep -q 'hifipi' "$STUB_DIR/gh.body"; then
+    pass "a service script deploys with the role that names it, not every role in its directory"
+else
+    fail "service script: $(sed -n '/## Deploy/,/^---/p' "$STUB_DIR/gh.body")"
+fi
+attempt PER-951 1 proxmox
+if grep -qx 'ansible-playbook ansible/playbooks/deploy_monitoring.yml --tags proxmox' "$STUB_DIR/gh.body"; then
+    pass "a proxmox script deploys with deploy_monitoring.yml --tags proxmox, the play that carries it"
+else
+    fail "proxmox: $(sed -n '/## Deploy/,/^---/p' "$STUB_DIR/gh.body")"
+fi
+attempt PER-951 1 piholerole
+if grep -qF 'the pihole role(s): no host in the inventory has primary_function pihole' "$STUB_DIR/gh.body" &&
+   ! grep -q -- '--tags pihole' "$STUB_DIR/gh.body"; then
+    pass "a role no host runs gets no command, and says why"
+else
+    fail "hostless role: $(sed -n '/## Deploy/,/^---/p' "$STUB_DIR/gh.body")"
+fi
+KIND=task attempt PER-972 1 docsonly
+unset KIND
+if [ "$RC" -eq 0 ] && grep -q '^Nothing to deploy: the change touches only tests and docs.$' "$STUB_DIR/gh.body" &&
+   grep -q "acceptance test in the task this PR's title links" "$STUB_DIR/gh.body" && ! grep -q '<details>' "$STUB_DIR/gh.body"; then
+    pass "a docs-only task has nothing to deploy and points at its acceptance test; a task quotes no plan"
+else
+    fail "docs task: rc=$RC $(cat "$WORK/err") / $(sed -n '/## Deploy/,/^---/p' "$STUB_DIR/gh.body")"
 fi
 
 printf '\n── Every way an attempt can fail exits 3 with a reason\n'

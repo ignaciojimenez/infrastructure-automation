@@ -53,6 +53,7 @@ if [ "$mode" = handback ]; then
     exit 0
 fi
 cp "$job/issue.md" "$STUB_CTL/$ref.prompt.$(basename "$job")"
+cp "$job/plan.md" "$STUB_CTL/$ref.plan.$(basename "$job")" 2>/dev/null
 cp "$job/kind" "$STUB_CTL/$ref.kind.$(basename "$job")" 2>/dev/null
 case "$behaviour" in
     ok)      echo "noise"; echo "PR https://github.com/o/r/pull/$(printf '%s' "$ref" | tr -cd 0-9)"; exit 0 ;;
@@ -170,6 +171,12 @@ if grep -q "PER-902 title" "$prompt" && grep -q "PER-902 description" "$prompt" 
     pass "prompt = title + description + the newest Tier 2 plan comment, nothing else"
 else
     fail "prompt content: $(cat "$prompt")"
+fi
+plan="$WORK/ctl/PER-902.plan.PER-902-1"
+if grep -q "NEWEST PLAN: fix check_x.sh" "$plan" && ! grep -q "PER-902 description" "$plan"; then
+    pass "the plan alone is in plan.md, for the PR to quote"
+else
+    fail "plan.md: $(cat "$plan" 2>&1)"
 fi
 
 printf '\n── The next sweep produces no second PR\n'
@@ -368,6 +375,11 @@ if grep -q "Add a --dry-run flag" "$prompt" && ! grep -q "a human note" "$prompt
     pass "a task's prompt is its title and description: no comment reaches it"
 else
     fail "task prompt: $(cat "$prompt")"
+fi
+if [ -f "$WORK/ctl/PER-920.plan.PER-920-1" ] && [ ! -s "$WORK/ctl/PER-920.plan.PER-920-1" ]; then
+    pass "a task's plan.md is empty: it has no plan to quote"
+else
+    fail "task plan.md: $(cat "$WORK/ctl/PER-920.plan.PER-920-1" 2>&1)"
 fi
 run $((T5 + 3600))
 if [ -z "$(state PER-921)" ] && ! grep -q PER-921 "$STUB_LOG" && grep -q "1 tasks with no description" "$WORK/out"; then

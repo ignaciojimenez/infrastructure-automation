@@ -396,6 +396,29 @@ on Debian 12). A function not listed is named in the PR as **not exercised**,
 and the base rig runs as before. The list holds only functions a probe run has
 proven: one the rig cannot carry would fail every attempt that touches it.
 
+**Every PR ends with how to deploy it, and how to tell it worked (2026-12-02).**
+The section is derived from the paths the change touches, never written by the
+model, because a wrong `--tags` is a green run that deployed nothing:
+
+| Path | Command |
+|---|---|
+| `ansible/roles/services/<role>/` | `services.yml --limit <its function's hosts> --tags <role>` |
+| `group_vars/<function>.yml` | the same, for every role of that function (media: plex, samba, transmission) |
+| `scripts/services/<dir>/<file>` | the roles that name the file, else those that name the directory |
+| proxmox, opnsense (platform role or scripts) | `deploy_monitoring.yml --tags proxmox` or `--tags opnsense` |
+| `scripts/common/` | `deploy_monitoring.yml` |
+| `tests/`, `docs/`, `*.md` | nothing |
+
+Anything else is listed as **no command derived**, to deploy by hand. The hosts
+come from the inventory when the workbench is deployed (`builder_function_hosts`),
+so they cannot drift from `hosts.yml`. `--tags media` would deploy nothing: that
+tag is on services.yml's include, not on the plex, samba and transmission tasks.
+The PR then says to run each command twice (`changed=0` the second time) and, for
+a fault, that the fix holds once its incident key stops appearing; if it does
+not, the 08:30 list moves the issue to *Your decision*. A fault's PR quotes its
+Tier 2 plan, collapsed and fenced so host output renders as text. It is quoted,
+not linked: a Linear URL carries `PER-<n>`, which would close the issue on merge.
+
 **CI's lint runs before the rig (PER-159).** `scripts/ci/lint.sh` is the one
 copy of CI's lint (ansible-lint, Jinja and playbook syntax, shellcheck on
 `tests/`, role structure), and the workflow calls it too, so the builder and CI

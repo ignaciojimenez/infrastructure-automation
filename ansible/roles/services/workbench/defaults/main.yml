@@ -266,6 +266,15 @@ builder_repo_url: "https://github.com/{{ gh_profile }}/infrastructure-automation
 # Asked to review every builder PR, fix or hand-back, which is what notifies
 # them: the repo owner, who signs every merge.
 builder_pr_reviewer: "{{ gh_profile }}"
+# "<primary_function>:<inventory host>" for every host, read from the inventory
+# when the workbench is deployed, so a PR's deploy command names the hosts
+# hosts.yml names today. Not a hand-kept list: it cannot drift from the fleet.
+builder_function_hosts: >-
+  {{ groups['all'] | map('extract', hostvars) | selectattr('primary_function', 'defined')
+     | map(attribute='primary_function')
+     | zip(groups['all'] | map('extract', hostvars) | selectattr('primary_function', 'defined')
+           | map(attribute='inventory_hostname'))
+     | map('join', ':') | sort | list }}
 builder_clone_dir: "{{ builder_run_home }}/repo"
 builder_worktrees_dir: "{{ builder_run_home }}/worktrees"
 builder_claude_bin: "{{ builder_run_home }}/.local/bin/claude"
