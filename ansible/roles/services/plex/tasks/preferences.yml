@@ -16,8 +16,20 @@
 
 - name: Keep the Plex token to this play
   ansible.builtin.set_fact:
-    plex_api_token: "{{ plex_preferences_xml.content | b64decode | regex_search('PlexOnlineToken=\"([^\"]+)\"', '\\1') | first }}"
+    plex_api_token: "{{ ((plex_preferences_xml.content | b64decode | regex_search('PlexOnlineToken=\"([^\"]+)\"', '\\1')) or ['']) | first }}"
   no_log: true
+
+# A server nobody has signed in to has no token, and its API refuses every
+# call. Claiming it needs a plex.tv account, so a rebuilt server stops here
+# with what to do rather than with a filter error that no_log hides.
+- name: Require the server to be claimed
+  ansible.builtin.assert:
+    that: plex_api_token | length > 0
+    fail_msg: >-
+      Plex on {{ inventory_hostname }} is not claimed: Preferences.xml has no
+      PlexOnlineToken. Sign in at http://{{ ansible_host }}:32400/web to claim
+      it, then re-run.
+    quiet: true
 
 - name: Read the server's current preferences
   ansible.builtin.uri:
