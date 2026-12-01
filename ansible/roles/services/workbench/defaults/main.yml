@@ -252,6 +252,15 @@ builder_effort: high
 builder_budget_usd: 10
 builder_claude_timeout_seconds: 1800
 builder_rig_timeout_seconds: 2700
+# The functions the rig converges with --function, as "<function>:<deb12|deb13>"
+# (the Pis run Debian 12). Only a function proven by a probe run belongs here:
+# one the rig cannot carry would fail every attempt that touches it. A change
+# to a function not listed still passes the base rig, and its PR says the role
+# was not exercised.
+# Probed 2026-12-01: workbench passes. homeassistant, media, audio_playback,
+# audio_streaming and agent do not converge on a fresh host yet (PER-204).
+builder_rig_functions:
+  - "workbench:deb13"
 
 builder_repo_url: "https://github.com/{{ gh_profile }}/infrastructure-automation.git"
 # Asked to review every builder PR, fix or hand-back, which is what notifies

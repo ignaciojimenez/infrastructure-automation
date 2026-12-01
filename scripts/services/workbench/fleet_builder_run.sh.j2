@@ -66,6 +66,10 @@ EFFORT="{{ builder_effort }}"
 BUDGET_USD="{{ builder_budget_usd }}"
 CLAUDE_TIMEOUT={{ builder_claude_timeout_seconds }}
 RIG_TIMEOUT={{ builder_rig_timeout_seconds }}
+# "<function>:<deb12|deb13> ..." — the functions the rig is known to converge,
+# and on which container. A change to any other function is reported in the PR
+# as not exercised. See "The rig" below.
+RIG_FUNCTIONS="{% for f in builder_rig_functions %}{{ f }} {% endfor %}"
 MAX_DIFF_LINES={{ builder_max_diff_lines }}
 # Who is asked to review every PR, so GitHub tells them it exists.
 REVIEWER="{{ builder_pr_reviewer }}"
@@ -423,8 +427,54 @@ fi
 # copy and the model cannot have weakened the check it is judged by.
 env -u CLAUDE_CODE_OAUTH_TOKEN sh "$LINT" > "$JOB/lint.log" 2>&1 ||
     fail 3 "CI lint failed (scripts/ci/lint.sh)" "$JOB/lint.log"
-env -u CLAUDE_CODE_OAUTH_TOKEN timeout "$RIG_TIMEOUT" sh "$RIG_LOOP" > "$JOB/rig.log" 2>&1 ||
-    fail 3 "rig_loop.sh failed" "$JOB/rig.log"
+
+# ── The rig: the role the change touches, or the base ─────────────────────
+#
+# Without --function the rig converges the base roles only, so a change to a
+# service role or a function's group_vars was never deployed anywhere before
+# the PR. Each function the change touches is converged on its own fresh
+# container, with that function's fleet group_vars, when the rig is known to
+# carry it (RIG_FUNCTIONS, from a probe of each role); the Pi functions run on
+# Debian 12. A function it cannot carry is named in the PR as not exercised,
+# never passed over in silence. With no function to converge, the base runs
+# as before.
+#
+# A path maps to its function: ansible/roles/services/<role>/ (plex, samba
+# and transmission are the media function), group_vars/<function>.yml, and
+# scripts/services/<dir>/ when the directory is a function's name.
+rig_targets() {
+    git diff --cached --name-only | awk -F/ '
+        $1 == "ansible" && $2 == "roles" && $3 == "services" && NF > 4 { print $4; next }
+        $1 == "ansible" && $2 == "inventory" && $3 == "group_vars" && NF == 4 && $4 ~ /[.]yml$/ {
+            f = $4; sub(/[.]yml$/, "", f); print f; next }
+        $1 == "scripts" && $2 == "services" && NF > 3 { print $3 }' |
+        sed -e 's/^plex$/media/' -e 's/^samba$/media/' -e 's/^transmission$/media/' | sort -u
+}
+rig_platform() {
+    for _e in $RIG_FUNCTIONS; do
+        [ "${_e%%:*}" = "$1" ] && { echo "${_e#*:}"; return 0; }
+    done
+    return 1
+}
+: > "$JOB/rig_runs"
+rig_not_exercised=""
+for f in $(rig_targets); do
+    case "$f" in *[!a-z0-9_]*) continue ;; esac
+    if ! platform=$(rig_platform "$f"); then
+        rig_not_exercised="$rig_not_exercised${rig_not_exercised:+, }$f"
+        continue
+    fi
+    flag=""
+    [ "$platform" = deb12 ] && flag=--deb12
+    # shellcheck disable=SC2086  # $flag is one word or none
+    env -u CLAUDE_CODE_OAUTH_TOKEN timeout "$RIG_TIMEOUT" sh "$RIG_LOOP" $flag --function "$f" > "$JOB/rig-$f.log" 2>&1 ||
+        fail 3 "rig_loop.sh --function $f failed" "$JOB/rig-$f.log"
+    printf '%s\t%s\n' "$f" "$platform" >> "$JOB/rig_runs"
+done
+if [ ! -s "$JOB/rig_runs" ]; then
+    env -u CLAUDE_CODE_OAUTH_TOKEN timeout "$RIG_TIMEOUT" sh "$RIG_LOOP" > "$JOB/rig.log" 2>&1 ||
+        fail 3 "rig_loop.sh failed" "$JOB/rig.log"
+fi
 
 # ── Commit, push, draft PR ────────────────────────────────────────────────
 
@@ -443,7 +493,18 @@ g commit --quiet -m "$ctype($TAG): ${subject:-builder change}" || die "commit fa
     printf -- '- CI lint (`scripts/ci/lint.sh`): `%s`\n' "$(grep -v '^[[:space:]]*$' "$JOB/lint.log" | tail -1)"
     # rig_loop.sh colours its verdict; GitHub would show the escapes raw.
     esc=$(printf '\033')
-    printf -- '- Rig (`rig_loop.sh`, fresh container, second converge `changed=0`): `%s`\n\n' "$(grep -v '^[[:space:]]*$' "$JOB/rig.log" | tail -1 | sed "s/${esc}\[[0-9;]*m//g")"
+    verdict_of() { grep -v '^[[:space:]]*$' "$1" | tail -1 | sed "s/${esc}\[[0-9;]*m//g"; }
+    if [ -s "$JOB/rig_runs" ]; then
+        while IFS="$(printf '\t')" read -r f platform; do
+            printf -- '- Rig, the `%s` role with its fleet group_vars (`rig_loop.sh --function %s`, fresh %s container, second converge `changed=0`): `%s`\n' \
+                "$f" "$f" "$platform" "$(verdict_of "$JOB/rig-$f.log")"
+        done < "$JOB/rig_runs"
+    else
+        printf -- '- Rig (`rig_loop.sh`, base roles, fresh container, second converge `changed=0`): `%s`\n' "$(verdict_of "$JOB/rig.log")"
+    fi
+    [ -z "$rig_not_exercised" ] ||
+        printf -- '- **Not exercised in the rig:** %s. The rig is not known to converge it, so this change was never deployed before this PR.\n' "$rig_not_exercised"
+    printf '\n'
     printf 'A rig PASS means "this deploys", not "this works": the rig vault is fake.\n\n'
     printf -- '---\n'
     # Machine-readable, so "merged without edits" and cost per merged PR can be

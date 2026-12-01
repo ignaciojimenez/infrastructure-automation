@@ -222,7 +222,13 @@ tests/rig_loop.sh                       # site.yml against a fresh CT 199
 tests/rig_loop.sh --deb12               # CT 198, the Pis' Debian 12
 tests/rig_loop.sh ansible/playbooks/services.yml
 tests/rig_loop.sh --keep                # leave it up to poke at
+tests/rig_loop.sh --deb12 --function media   # also deploy a function's role
 ```
+
+Without `--function` the container is a `test` host, so no service role is
+deployed. `--function <f>` converges that function's role with its fleet
+`group_vars/<f>.yml` and the rig's fake vault, through a throwaway copy of the
+test inventory.
 
 Destroy → create → converge → converge again requiring `changed=0` → destroy,
 on success, failure or Ctrl-C. Run it as `builder` — the rig key lives in that
@@ -380,6 +386,15 @@ copy root can trust (`autobuilder`'s clone is writable by the code it tests).
 The poller reads only the verdict, from the newest plan. A spec can pass and
 still be wrong: the builder's prompt makes the spec its job, and tells it to
 decline, naming the field, when the code shows the spec is wrong.
+
+**The rig converges the role a change touches (2026-11-30).** The builder maps
+each changed path to its function (`ansible/roles/services/<role>/`, with plex,
+samba and transmission as `media`; `group_vars/<function>.yml`;
+`scripts/services/<function>/`) and runs `rig_loop.sh --function` once per
+function listed in `builder_rig_functions` (`<function>:<deb12|deb13>`, the Pis
+on Debian 12). A function not listed is named in the PR as **not exercised**,
+and the base rig runs as before. The list holds only functions a probe run has
+proven: one the rig cannot carry would fail every attempt that touches it.
 
 **CI's lint runs before the rig (PER-159).** `scripts/ci/lint.sh` is the one
 copy of CI's lint (ansible-lint, Jinja and playbook syntax, shellcheck on

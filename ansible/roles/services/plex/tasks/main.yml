@@ -147,9 +147,13 @@
     state: started
   tags: [plex, service]
 
+# Not in the test rig: a fresh server is unclaimed, and claiming it needs a
+# plex.tv account (see "Require the server to be claimed").
 - name: Set the server preferences the repo owns
   ansible.builtin.import_tasks: preferences.yml
-  when: plex_preferences | length > 0
+  when:
+    - plex_preferences | length > 0
+    - not (is_test_environment | default(false))
   tags: [plex, preferences]
 
 # ============================================================

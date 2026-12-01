@@ -6,6 +6,7 @@
 #   tests/rig_loop.sh --deb12              # ... against CT 198 (Debian 12, the Pis)
 #   tests/rig_loop.sh path/to/playbook.yml # any playbook, same loop
 #   tests/rig_loop.sh --keep               # leave the container up to poke at
+#   tests/rig_loop.sh --function homeassistant --deb12   # and deploy that role
 #
 # Why it exists, and why here: a cloud session can clone, edit and open a PR.
 # What it can never do is reach this LAN and prove a change converges on a real
@@ -16,6 +17,14 @@
 # and a second run, on fresh SSH connections, reported changed=0. It proves
 # "this deploys", never "this works" — the rig's vault is fake, so nothing
 # reaches Slack, healthchecks.io or Home Assistant. See TESTING_GOALS.md.
+#
+# Without --function the container's primary_function is `test`, which no role
+# answers to: a PASS then covers the base system and monitoring, and NO service
+# role. --function <name> deploys that function's role too, with the fleet's
+# own ansible/inventory/group_vars/<name>.yml, from a copy of the test inventory
+# (services.yml loads that file from inventory_dir, which the test inventory
+# does not have). The vault stays the test one: a fleet value that needs a real
+# secret gets the fake.
 #
 # Steps:
 #   1. destroy, then create, over the rig_ct grant (ssh rig_runner@cwwk). The
@@ -44,18 +53,22 @@ RIG_KEY="$HOME/.ssh/rig_runner_ed25519"
 VMID=199
 HOST=testlxc
 KEEP=0
+FUNCTION=""
 PLAYBOOK="$REPO/ansible/playbooks/site.yml"
 
 say()  { printf '\n\033[0;32m==>\033[0m %s\n' "$1"; }
 warn() { printf '\033[0;33mwarn:\033[0m %s\n' "$1" >&2; }
 die()  { printf '\033[0;31merror:\033[0m %s\n' "$1" >&2; exit 1; }
 
-usage() { sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --deb12) VMID=198; HOST=test-deb12 ;;
         --keep)  KEEP=1 ;;
+        --function)
+            [ $# -ge 2 ] || { warn "--function needs a name"; usage 1; }
+            FUNCTION=$2; shift ;;
         -h|--help) usage 0 ;;
         -*) warn "unknown option: $1"; usage 1 ;;
         *)  PLAYBOOK="$1" ;;
@@ -64,6 +77,15 @@ while [ $# -gt 0 ]; do
 done
 
 [ -f "$PLAYBOOK" ] || die "no such playbook: $PLAYBOOK"
+if [ -n "$FUNCTION" ]; then
+    # The name becomes a path and an extra var: letters, digits, _ only.
+    case "$FUNCTION" in
+        *[!a-z0-9_]*) die "--function '$FUNCTION': lowercase letters, digits and _ only" ;;
+    esac
+    [ -f "$REPO/ansible/inventory/group_vars/$FUNCTION.yml" ] ||
+        [ -d "$REPO/ansible/roles/services/$FUNCTION" ] ||
+        die "--function '$FUNCTION': no group_vars/$FUNCTION.yml and no roles/services/$FUNCTION"
+fi
 PLAYBOOK=$(cd "$(dirname "$PLAYBOOK")" && pwd)/$(basename "$PLAYBOOK")
 [ -r "$RIG_KEY" ] || die "no $RIG_KEY — this runs on the workbench, as the agent account (see docs/WORKBENCH.md)"
 command -v ansible-playbook >/dev/null 2>&1 || die "ansible-playbook not on PATH — converge the workbench role"
@@ -76,6 +98,30 @@ mkdir "$LOCK" 2>/dev/null \
     || die "CT $VMID is in use by another rig_loop (or a stale lock: rmdir $LOCK)"
 
 RUN_DIR=$(mktemp -d /tmp/rig.XXXXXX)
+
+# --function: the test inventory, plus the function's fleet group_vars.
+# Copied, so the checked-in test inventory never gains a fleet file, and so
+# inventory_dir (where services.yml and the vault lookup look) is the copy.
+# The copy sits beside inventory_test, at the same depth: roles reach repo
+# files as {{ inventory_dir }}/../../scripts/..., which from /tmp is nothing.
+# .gitignore covers it; cleanup removes it.
+EXTRA_VARS=""
+INV_DIR=""
+if [ -n "$FUNCTION" ]; then
+    INV_DIR=$(mktemp -d "$REPO/ansible/.rig_inventory.XXXXXX")
+    mkdir -p "$INV_DIR/group_vars"
+    cp "$INVENTORY" "$INV_DIR/hosts.yml"
+    # -L: group_vars/all/main.yml is a relative symlink to the fleet's, which
+    # would dangle in the copy, leave infrastructure_user (so ansible_user)
+    # undefined, and fail every connection.
+    cp -RL "$REPO/ansible/inventory_test/group_vars/all" "$INV_DIR/group_vars/all"
+    if [ -f "$REPO/ansible/inventory/group_vars/$FUNCTION.yml" ]; then
+        cp "$REPO/ansible/inventory/group_vars/$FUNCTION.yml" "$INV_DIR/group_vars/"
+    fi
+    INVENTORY="$INV_DIR/hosts.yml"
+    # Extra vars beat the inventory's host-level `primary_function: test`.
+    EXTRA_VARS="primary_function=$FUNCTION"
+fi
 
 rig() {
     ssh -i "$RIG_KEY" -o IdentitiesOnly=yes -o IdentityAgent=none \
@@ -99,9 +145,10 @@ cleanup() {
         rc=1
     fi
     rm -rf "${RUN_DIR:?}"
+    [ -z "$INV_DIR" ] || rm -rf "${INV_DIR:?}"
     rmdir "$LOCK" 2>/dev/null || true
     if [ "$rc" -eq 0 ]; then
-        say "PASS — $HOST converged from fresh and reported changed=0 on the second run$([ "$DESTROYED" = 1 ] && echo '; container destroyed')"
+        say "PASS — $HOST converged from fresh${FUNCTION:+ with the $FUNCTION role} and reported changed=0 on the second run$([ "$DESTROYED" = 1 ] && echo '; container destroyed')"
     else
         printf '\n\033[0;31m==> FAIL\033[0m (exit %s)%s\n' "$rc" \
             "$([ "$DESTROYED" = 1 ] && echo ' — container destroyed')" >&2
@@ -162,7 +209,15 @@ while [ "$_try" -lt 30 ]; do
     _try=$((_try + 1))
     sleep 2
 done
-[ -n "$_name" ] || die "$HOST ($IP) never answered over SSH"
+if [ -z "$_name" ]; then
+    # The loop hides Ansible's stderr while it waits; once it gives up, the
+    # reason is the one thing worth showing. An inventory that cannot resolve
+    # the connection user fails here exactly like a dead sshd would.
+    ANSIBLE_SSH_ARGS="$(ssh_args_for probe)" \
+        ansible "$HOST" -i "$INVENTORY" -m ansible.builtin.command -a hostname 2>&1 |
+        grep -v '^[[:space:]]*$' | tail -5 >&2 || true
+    die "$HOST ($IP) never answered over SSH (Ansible's last words above)"
+fi
 case "$_name" in
     "$HOST") : ;;
     *) die "$IP answers as '$_name', not '$HOST'. Refusing to converge it." ;;
@@ -180,7 +235,7 @@ converge() {
     say "Converge $_pass: $(basename "$PLAYBOOK") -> $HOST"
     { _rc=0
       ANSIBLE_SSH_ARGS="$(ssh_args_for "$_pass")" \
-          ansible-playbook -i "$INVENTORY" --limit "$HOST" "$PLAYBOOK" || _rc=$?
+          ansible-playbook -i "$INVENTORY" --limit "$HOST" ${EXTRA_VARS:+-e "$EXTRA_VARS"} "$PLAYBOOK" || _rc=$?
       echo "$_rc" > "$RUN_DIR/rc-$_pass"; } 2>&1 | tee "$_log"
     RC=$(cat "$RUN_DIR/rc-$_pass")
     # No recap line is a failure, not a pass: a syntax error, or a playbook

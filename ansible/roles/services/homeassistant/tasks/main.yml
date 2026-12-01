@@ -72,6 +72,18 @@
   notify: Restart Home Assistant
   tags: [homeassistant, config]
 
+# HA creates .storage on first start, so on a fresh host it does not exist yet
+# when the Broadlink seed and the dashboards below write into it.
+- name: Ensure Home Assistant .storage directory exists
+  ansible.builtin.file:
+    path: "{{ homeassistant_config_dir | default('/home/' + ansible_user + '/homeassistant') }}/.storage"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  become: true
+  tags: [homeassistant, config, dashboard]
+
 # Disaster-recovery seed for the RM4 Mini's learned IR codes (rca_switcher
 # input positions for the amp). HA owns this file — learning a new command
 # rewrites it — so seed only when missing (fresh rebuild), never overwrite.
@@ -749,15 +761,6 @@
 # ============================================================
 # Dashboard Configuration
 # ============================================================
-
-- name: Ensure Home Assistant .storage directory exists
-  ansible.builtin.file:
-    path: "{{ homeassistant_config_dir | default('/home/' + ansible_user + '/homeassistant') }}/.storage"
-    state: directory
-    owner: root
-    group: root
-    mode: '0755'
-  tags: [homeassistant, dashboard]
 
 - name: Deploy mobile dashboard configuration
   ansible.builtin.template:

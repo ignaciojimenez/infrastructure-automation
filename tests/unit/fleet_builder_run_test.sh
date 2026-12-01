@@ -55,7 +55,7 @@ EOF
 # The rig colours its verdict, as the real rig_loop.sh does.
 cat > "$WORK/rig.sh" <<'EOF'
 #!/bin/sh
-echo "rig $(pwd | sed s:.*/::) token=${CLAUDE_CODE_OAUTH_TOKEN:-absent}" >> "$STUB_LOG"
+echo "rig $(pwd | sed s:.*/::) token=${CLAUDE_CODE_OAUTH_TOKEN:-absent}${*:+ args=$*}" >> "$STUB_LOG"
 [ -z "${RIG_FAIL:-}" ] || { echo "changed=3 on second converge"; exit 1; }
 printf '\033[0;32m==>\033[0m PASS: converged, second run changed=0\n'
 EOF
@@ -127,6 +127,11 @@ case "$FAKE_CLAUDE" in
                mkdir -p ansible/inventory/group_vars; echo "check_x_grace: 900" > ansible/inventory/group_vars/homeassistant.yml
                echo "fix the threshold, and its grace in group_vars" > .builder/subject ;;
     breaks)    echo BROKEN >> scripts/check_x.sh; echo breaks > .builder/subject ;;
+    plexrole)  printf '#!/bin/sh\necho "threshold=$((90 + 10))"\n' > scripts/check_x.sh; addtest good
+               mkdir -p ansible/roles/services/plex/defaults ansible/inventory/group_vars
+               echo "plex_x: 1" > ansible/roles/services/plex/defaults/main.yml
+               echo "check_x_grace: 900" > ansible/inventory/group_vars/homeassistant.yml
+               echo "fix the threshold, in plex and HA" > .builder/subject ;;
     lintbad)   printf '#!/bin/sh\necho "threshold=$((90 + 10))"\n' > scripts/check_x.sh; addtest good
                sed -i.bak '2i\
 UNUSED_VAR=1
@@ -194,6 +199,7 @@ python3 "$REPO_ROOT/tests/lib/render_j2.py" "$TEMPLATE" "$WORK/run.sh" \
     builder_budget_usd=3 \
     builder_claude_timeout_seconds=1800 \
     builder_rig_timeout_seconds=2700 \
+    builder_rig_functions=media:deb12,agent:deb13 \
     builder_max_diff_lines=60 \
     builder_max_test_lines=300 \
     builder_git_name=ignaciojimenez-builder \
@@ -307,6 +313,39 @@ if [ "$cut_ok" = 1 ] && [ "${#got}" -le 60 ] && [ "${#got}" -ge 40 ]; then
     pass "subject cut to ${#got} characters at a word boundary: '$got'"
 else
     fail "subject cut wrong: '$got' (${#got} chars)"
+fi
+
+printf '\n── The rig converges the role the change touches\n'
+
+attempt PER-951 1 plexrole
+if [ "$RC" -eq 0 ] && grep -q "^rig PER-951 token=absent args=--deb12 --function media$" "$STUB_LOG" &&
+   ! grep -q "^rig PER-951 token=absent$" "$STUB_LOG"; then
+    pass "a plex change converges the media function on Debian 12, and the base run is not repeated"
+else
+    fail "rig targets: rc=$RC $(grep '^rig' "$STUB_LOG") / $(cat "$WORK/err")"
+fi
+# shellcheck disable=SC2016  # literal: the backticks are the PR body's markdown
+if grep -qF -- '- Rig, the `media` role with its fleet group_vars (`rig_loop.sh --function media`, fresh deb12 container, second converge `changed=0`): `==> PASS: converged, second run changed=0`' "$STUB_DIR/gh.body" &&
+   grep -qF -- '- **Not exercised in the rig:** homeassistant.' "$STUB_DIR/gh.body"; then
+    pass "the PR names the role the rig converged, and the one it could not"
+else
+    fail "PR body: $(grep -i rig "$STUB_DIR/gh.body")"
+fi
+attempt PER-951 1 fix
+# shellcheck disable=SC2016  # literal: the backticks are the PR body's markdown
+if grep -q "^rig PER-951 token=absent$" "$STUB_LOG" && grep -qF -- '- Rig (`rig_loop.sh`, base roles' "$STUB_DIR/gh.body" &&
+   ! grep -q "Not exercised" "$STUB_DIR/gh.body"; then
+    pass "a change to no function runs the base rig, as before"
+else
+    fail "base rig: $(grep '^rig' "$STUB_LOG") / $(grep -i rig "$STUB_DIR/gh.body")"
+fi
+RIG_FAIL=1; export RIG_FAIL
+attempt PER-951 1 plexrole
+unset RIG_FAIL
+if [ "$RC" -eq 3 ] && grep -q "rig_loop.sh --function media failed" "$WORK/out" "$WORK/err" "$JOB/failure.md" 2>/dev/null; then
+    pass "the role's rig failing fails the attempt, naming the function"
+else
+    fail "role rig failure: rc=$RC $(cat "$WORK/out" "$WORK/err")"
 fi
 
 printf '\n── Every way an attempt can fail exits 3 with a reason\n'
