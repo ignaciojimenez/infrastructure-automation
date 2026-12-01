@@ -190,10 +190,10 @@ These are available to the agent without any sudo rules:
 | Property | Value |
 |----------|-------|
 | Auth method | Long-lived access token (Bearer) |
-| User | Dedicated `read_agent` HA user (local, non-admin) |
+| User | Dedicated HA user `AI Agent` (non-admin, **local only**: HA refuses its password and token from any non-local address, verified in `http/auth_util.py` 2026-11-30) |
 | Token creation | See [Step 3](#step-3--create-api-userstokens-manual-one-time) for steps |
 | Token storage | Ansible Vault as `vault_ha_agent_token` |
-| Access scope | All entity states, history, logbook (read). No service calls, config changes, or automations. |
+| Access scope | Everything a non-admin user can do. ⚠️ That is **not read-only**: HA has no read-only role, and `POST /api/services/...` is open to any authenticated user, so this token can switch devices. Admin-only endpoints (config, users) are refused. Read-only is a convention of the tools that use it, not a control. |
 
 **Key endpoints:**
 - `GET /api/states` — all entity states

@@ -295,6 +295,7 @@
     - docker_prune.sh
     - check_nic_stalls.sh
     - check_homekit_advertise.sh
+    - check_edge_gate.sh
   tags: [homeassistant, monitoring]
 
 - name: Deploy Home Assistant templated monitor scripts
@@ -447,6 +448,31 @@
   when:
     - logging_token is defined and logging_token != ''
     - alert_token is defined and alert_token != ''
+  tags: [homeassistant, monitoring, cron]
+
+# The only check that looks at the house from the internet's side: a request
+# with no client certificate must get Cloudflare's block page. One WAF rule is
+# all that stands in front of HA's login, and it once had a hole for nine months
+# that nothing reported (PER-135). */30 like presence: the fault is persistent
+# once introduced, and an open gate is worth knowing about within the half hour.
+- name: Configure edge gate check cron job
+  ansible.builtin.cron:
+    name: "Edge gate check"
+    minute: "7,37"
+    job: >
+      {{ scripts_dir }}/enhanced_monitoring_wrapper
+      --heartbeat-interval=daily
+      --notify-fixed=true
+      --monitoring-name=edge_gate
+      {{ logging_token }}
+      {{ alert_token }}
+      {{ scripts_dir }}/check_edge_gate.sh {{ homeassistant_external_url }}
+      >> {{ logs_dir }}/edge_gate_check.log 2>&1
+    user: "{{ ansible_user }}"
+  when:
+    - logging_token is defined and logging_token != ''
+    - alert_token is defined and alert_token != ''
+    - homeassistant_external_url is match('https://')
   tags: [homeassistant, monitoring, cron]
 
 # Every other check on this host is inward-facing — container up, localhost:8123

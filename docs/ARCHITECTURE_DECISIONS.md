@@ -435,9 +435,27 @@ set — see `docs/BACKUP_AND_RECOVERY.md`.
     mTLS is on for the hostname, and a WAF custom rule blocks any request that does not
     present a verified, unrevoked certificate from the zone's Cloudflare-managed CA:
     `not cf.tls_client_auth.cert_verified or cf.tls_client_auth.cert_revoked`. A second
-    rule blocks traffic from outside NL. There is one certificate per phone, imported
+    rule blocks traffic from outside a short country allowlist. There is one certificate per phone, imported
     into the Companion App, so losing a phone means revoking one certificate. The LAN path
     to `:8123` never touches Cloudflare, so certificates do not apply at home.
+    - **Country allowlist, not NL-only and not deleted (2026-11-30).** NL-only locked the
+      app out whenever its owner was on Wi-Fi abroad: every report was refused, presence
+      froze, and the presence check paged. Deleting the rule was weighed and rejected —
+      the household's call: it keeps scripted probing from the usual hostile sources off
+      the certificate rule, and it is a second wall if that rule ever breaks. It is not
+      a defence against anyone determined, who can rent an exit inside any listed
+      country. The list holds the countries the household travels to and grows when a
+      trip hits a new one (symptom: the presence check pages for that phone and
+      Cloudflare shows 403s from that country). The list itself is untracked: it is a
+      travel pattern.
+    - **The gate is probed from the outside every 30 minutes** (`check_edge_gate.sh` on
+      dockassist): a request with no certificate to `/`, `/api/`, `/auth/token` and a
+      webhook path must get Cloudflare's own block page, or it pages. Anything else —
+      HA answering, a 5xx from behind the WAF, a 403 that is not Cloudflare's — means the
+      request got past the WAF. This replaces "the country rule narrows a hole" with
+      "a hole is reported within the half hour"; the User-Agent hole ran nine months
+      unnoticed. It runs from an NL exit, inside the allowlist, so only the certificate
+      rule can be the one refusing it. No HTTP answer at all pages only after three runs.
     - **Refused, do not reopen: exempting the app by User-Agent.** That exception was
       added in February 2026, 22 minutes after the rule, because the iOS app could not
       present a certificate yet (support landed 2026-02-24). It let anyone in NL who sent
