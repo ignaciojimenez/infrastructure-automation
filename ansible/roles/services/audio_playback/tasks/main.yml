@@ -153,9 +153,13 @@
         chdir: "/home/{{ primary_user }}/shairport-sync"
       changed_when: false
 
+    # --with-systemd-startup is what makes `make install` create the
+    # shairport-sync user and the unit; upstream's configure.ac has no
+    # --with-systemd and ignores it silently. The install never overwrites an
+    # existing unit, so a host with one keeps it.
     - name: Configure Shairport Sync
       ansible.builtin.command:
-        cmd: ./configure --with-alsa --with-avahi --with-ssl=openssl --with-systemd --with-metadata --with-mqtt-client --with-soxr --with-systemdsystemunitdir=/lib/systemd/system
+        cmd: ./configure --with-alsa --with-avahi --with-ssl=openssl --with-systemd-startup --with-metadata --with-mqtt-client --with-soxr --with-systemdsystemunitdir=/lib/systemd/system
         chdir: "/home/{{ primary_user }}/shairport-sync"
       changed_when: false
 
