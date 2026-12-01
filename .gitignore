@@ -42,3 +42,6 @@ logs/
 tmp/
 temp-*
 temp_
+
+# tests/rig_loop.sh --function: a per-run copy of the test inventory
+ansible/.rig_inventory.*/

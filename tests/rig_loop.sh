@@ -102,18 +102,23 @@ RUN_DIR=$(mktemp -d /tmp/rig.XXXXXX)
 # --function: the test inventory, plus the function's fleet group_vars.
 # Copied, so the checked-in test inventory never gains a fleet file, and so
 # inventory_dir (where services.yml and the vault lookup look) is the copy.
+# The copy sits beside inventory_test, at the same depth: roles reach repo
+# files as {{ inventory_dir }}/../../scripts/..., which from /tmp is nothing.
+# .gitignore covers it; cleanup removes it.
 EXTRA_VARS=""
+INV_DIR=""
 if [ -n "$FUNCTION" ]; then
-    mkdir -p "$RUN_DIR/inventory/group_vars"
-    cp "$INVENTORY" "$RUN_DIR/inventory/hosts.yml"
+    INV_DIR=$(mktemp -d "$REPO/ansible/.rig_inventory.XXXXXX")
+    mkdir -p "$INV_DIR/group_vars"
+    cp "$INVENTORY" "$INV_DIR/hosts.yml"
     # -L: group_vars/all/main.yml is a relative symlink to the fleet's, which
     # would dangle in the copy, leave infrastructure_user (so ansible_user)
     # undefined, and fail every connection.
-    cp -RL "$REPO/ansible/inventory_test/group_vars/all" "$RUN_DIR/inventory/group_vars/all"
+    cp -RL "$REPO/ansible/inventory_test/group_vars/all" "$INV_DIR/group_vars/all"
     if [ -f "$REPO/ansible/inventory/group_vars/$FUNCTION.yml" ]; then
-        cp "$REPO/ansible/inventory/group_vars/$FUNCTION.yml" "$RUN_DIR/inventory/group_vars/"
+        cp "$REPO/ansible/inventory/group_vars/$FUNCTION.yml" "$INV_DIR/group_vars/"
     fi
-    INVENTORY="$RUN_DIR/inventory/hosts.yml"
+    INVENTORY="$INV_DIR/hosts.yml"
     # Extra vars beat the inventory's host-level `primary_function: test`.
     EXTRA_VARS="primary_function=$FUNCTION"
 fi
@@ -140,6 +145,7 @@ cleanup() {
         rc=1
     fi
     rm -rf "${RUN_DIR:?}"
+    [ -z "$INV_DIR" ] || rm -rf "${INV_DIR:?}"
     rmdir "$LOCK" 2>/dev/null || true
     if [ "$rc" -eq 0 ]; then
         say "PASS — $HOST converged from fresh${FUNCTION:+ with the $FUNCTION role} and reported changed=0 on the second run$([ "$DESTROYED" = 1 ] && echo '; container destroyed')"
