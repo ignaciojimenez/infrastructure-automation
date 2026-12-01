@@ -10,9 +10,10 @@
 
 - name: Restart shairport-sync
   become: true
-  ansible.builtin.service:
+  ansible.builtin.systemd_service:
     name: shairport-sync
     state: restarted
+    daemon_reload: true
   listen: restart shairport-sync
 
 - name: Restart raspotify
