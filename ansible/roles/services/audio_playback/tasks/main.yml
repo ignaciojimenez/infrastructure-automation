@@ -153,9 +153,13 @@
         chdir: "/home/{{ primary_user }}/shairport-sync"
       changed_when: false
 
+    # --with-systemd-startup is what makes `make install` create the
+    # shairport-sync user and the unit; upstream's configure.ac has no
+    # --with-systemd and ignores it silently. The install never overwrites an
+    # existing unit, so a host with one keeps it.
     - name: Configure Shairport Sync
       ansible.builtin.command:
-        cmd: ./configure --with-alsa --with-avahi --with-ssl=openssl --with-systemd --with-metadata --with-mqtt-client --with-soxr --with-systemdsystemunitdir=/lib/systemd/system
+        cmd: ./configure --with-alsa --with-avahi --with-ssl=openssl --with-systemd-startup --with-metadata --with-mqtt-client --with-soxr --with-systemdsystemunitdir=/lib/systemd/system
         chdir: "/home/{{ primary_user }}/shairport-sync"
       changed_when: false
 
@@ -170,6 +174,19 @@
         cmd: make install
         chdir: "/home/{{ primary_user }}/shairport-sync"
       changed_when: false
+      notify: restart shairport-sync
+
+    # `make install` never replaces an existing unit, so one from an older
+    # build outlives every upgrade (upstream's v5 notes say to delete it by
+    # hand). Own it instead: install the unit this build's configure generated.
+    - name: Install the Shairport Sync unit this build generated
+      ansible.builtin.copy:
+        src: "/home/{{ primary_user }}/shairport-sync/scripts/shairport-sync.service"
+        dest: /lib/systemd/system/shairport-sync.service
+        remote_src: true
+        owner: root
+        group: root
+        mode: '0644'
       notify: restart shairport-sync
   when: enable_airplay | default(true)
   tags: [audio_playback, airplay]
