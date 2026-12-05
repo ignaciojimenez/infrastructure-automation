@@ -40,7 +40,7 @@ behaviour that must not reach production.
 | Same pinned template as `agent-lxc` | `debian-13-standard_13.6-1_amd64.tar.zst` — already cached on cwwk. A faithful twin of the host these scripts actually run on, not an approximation. |
 | `--features nesting=1` | Without it systemd cannot mount its credentials tmpfs and `journald` dies — the exact CT 103 bug. Since these tests exercise `systemctl`, an unhealthy systemd would invalidate every result. |
 | `--onboot 0` | A forgotten test container must not survive a reboot. |
-| 4 GB rootfs | Small enough that "fill the disk" is a ~2 GB write, not a 15 GB one. |
+| 10 GB rootfs | Room for a service role's Docker images plus an update (homeassistant hit 93% of the old 4 GB, PER-212), still small enough that "fill the disk" is an ~8 GB write. ZFS allocates on write, so an idle container costs ~1 GB. |
 | The infrastructure user with passwordless sudo, reached with the control machine's rig key | The tests must *break* things — stop services, fill disks — so they need root, reached through sudo exactly as Ansible reaches the fleet. `read_agent`'s scoped read-only sudo exists precisely to prevent that, so it is the wrong identity here. **No root SSH** (since 2026-10-03), except on a `TEST_CT_BARE=1` container, where root is the state under test. |
 
 > ⚠️ **Security note.** A passphrase-free key reaches an account with
@@ -86,7 +86,7 @@ line for `ip=dhcp` and read the address back with
 pct create 199 local:vztmpl/debian-13-standard_13.6-1_amd64.tar.zst \
   --hostname testlxc \
   --cores 1 --memory 1024 --swap 512 \
-  --rootfs local-zfs:4 \
+  --rootfs local-zfs:10 \
   --features nesting=1 \
   --net0 name=eth0,bridge=vmbr0,firewall=1,ip=10.30.40.205/24,gw=10.30.40.254,type=veth \
   --nameserver 10.30.40.254 --searchdomain internal \
