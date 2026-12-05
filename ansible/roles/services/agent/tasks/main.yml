@@ -595,6 +595,19 @@
         # host checks the key the sweep already trusts rather than accepting
         # whatever answers (ssh_config's accept-new). force: false, because the
         # model's own ssh appends to it and a converge must not fight that.
+        #
+        # The source is not this role's file: the sweep's ssh writes it, on its
+        # first hourly run (accept-new). A fresh host has not run the sweep
+        # yet, so there is nothing to seed and the copy would fail the deploy.
+        # Skipped then, and the model pins on first contact exactly as the
+        # sweep itself does; a later converge seeds it if the model has not
+        # connected by then (PER-204).
+        - name: Check for the sweep's known hosts
+          become: true
+          ansible.builtin.stat:
+            path: "/home/{{ primary_user }}/.ssh/known_hosts"
+          register: agent_sweep_known_hosts
+
         - name: Seed the model account's known hosts from the sweep's
           become: true
           ansible.builtin.copy:
@@ -605,6 +618,7 @@
             owner: "{{ agent_model_user }}"
             group: "{{ agent_model_user }}"
             mode: '0600'
+          when: agent_sweep_known_hosts.stat.exists
 
         # ── Claude Code, as the model account ──────────────────────────────
         # 🔴 become_user, never plain become: the native installer exits when
