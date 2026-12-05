@@ -29,6 +29,7 @@ import re
 import sys
 
 DONE = "state-done"
+IN_REVIEW = "state-in-review"
 CLOSED_TYPES = {"completed", "canceled"}
 
 
@@ -102,6 +103,7 @@ def main() -> int:
                 "description": i.get("description", ""),
                 "url": f"https://linear.invalid/issue/{i['identifier']}",
                 "createdAt": i.get("createdAt", f"2026-10-11T00:{n:02d}:00Z"),
+                "state": {"id": i.get("stateId", "state-todo")},
                 "labels": None if os.environ.get("FAKE_LINEAR_NO_LABELS") else {"nodes": [{"id": label} for label in i["labelIds"]]},
                 "attachments": {"nodes": i["attachments"]},
                 "comments": {"nodes": [comment(c, k) for k, c in enumerate(i.get("comments", []))]},
@@ -149,8 +151,12 @@ def main() -> int:
         data = {"commentCreate": {"success": True}}
     else:  # issueUpdate
         issue = find(v["id"])
+        if "stateId" in v["i"]:
+            issue["stateId"] = v["i"]["stateId"]
         if v["i"].get("stateId") == DONE:
             issue["state_type"] = "completed"
+        elif v["i"].get("stateId") == IN_REVIEW:
+            issue["state_type"] = "started"
         if "labelIds" in v["i"]:
             issue["labelIds"] = v["i"]["labelIds"]
         log(f"{issue['identifier']} {json.dumps(v['i'], sort_keys=True)}")

@@ -284,7 +284,7 @@ to say) rather than a guess. Differences from a fault:
 | ready when | the newest Tier 2 plan says repo-change and its Build check passed | at once, if the description is not empty |
 | branch / title | `builder/fleet-<n>`, `fix(fleet#<n>): …` | `builder/per-<n>`, `<type>(PER-<n>): …`, type from a closed list |
 | link to the issue | the filer's comment | Linear's own, from the title and branch |
-| closes | the filer, once the finding is absent for a day | Linear, when Ignacio merges the PR |
+| closes | the filer, once the finding is absent for a day and no builder PR for it is open; an open PR holds it in `In Review` | Linear, when Ignacio merges the PR |
 
 `builder` is deliberately **not** an `agent/*` label: that group means
 machine-owned and auto-closing, and a task stays Ignacio's. Merging is him

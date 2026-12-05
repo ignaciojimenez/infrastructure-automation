@@ -77,6 +77,7 @@ python3 "$REPO_ROOT/tests/lib/render_j2.py" \
     agent_linear_project_id=proj-fleet \
     agent_linear_todo_state_id=state-todo \
     agent_linear_done_state_id=state-done \
+    agent_linear_in_review_state_id=state-in-review \
     agent_linear_fleet_label_id=label-fleet \
     agent_linear_broken_label_id=label-broken \
     agent_linear_builder_label_id=label-builder \
