@@ -115,12 +115,17 @@
     allow_unauthenticated: true
   tags: [audio_streaming, liquidsoap]
 
+# Owned by the user the liquidsoap unit runs as, so it can write and recreate
+# its log. These were 0777 because, without an owner, root created them and
+# the daemon could not write.
 - name: Create liquidsoap log directory
   become: true
   ansible.builtin.file:
     path: /var/log/liquidsoap
     state: directory
-    mode: '0777'
+    owner: "{{ primary_user }}"
+    group: "{{ primary_user }}"
+    mode: '0755'
   tags: [audio_streaming, liquidsoap]
 
 - name: Set liquidsoap log file path
@@ -133,7 +138,12 @@
   ansible.builtin.file:
     path: "{{ liquidsoap_log_file }}"
     state: touch
-    mode: '0777'
+    owner: "{{ primary_user }}"
+    group: "{{ primary_user }}"
+    mode: '0644'
+    # Create it if missing; never bump the times of one liquidsoap is writing.
+    modification_time: preserve
+    access_time: preserve
   tags: [audio_streaming, liquidsoap]
 
 - name: Create liquidsoap script directory
