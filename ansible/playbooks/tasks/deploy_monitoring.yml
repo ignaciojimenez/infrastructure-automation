@@ -9,6 +9,12 @@
 - name: Ensure the monitoring directories exist
   ansible.builtin.import_tasks: monitoring_dirs.yml
 
+# health_check.conf and runaway_ignore, from the same file the standalone
+# deploy_monitoring.yml playbook uses. Without it a host built with site.yml
+# alone watched only the script's default services (PER-181).
+- name: Write the inventory-driven monitoring config
+  ansible.builtin.import_tasks: monitoring_config.yml
+
 # ⚠️ `2-59/15` (02, 17, 32, 47) — deliberately OFF the :00 boundary.
 #
 # Scheduled maintenance in this fleet lands on :00, and this check samples

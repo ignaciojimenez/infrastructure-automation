@@ -145,11 +145,11 @@ ansible-playbook ansible/playbooks/deploy_monitoring.yml --limit cwwk,unifi-os-v
 ```
 
 `site.yml` runs bootstrap, the baseline, read_agent, this role (install takes
-minutes) and the fleet monitoring crons. It does not write
-`/etc/monitoring/health_check.conf`: only `deploy_monitoring.yml` does, so
-until it runs the VM's health check watches `ssh cron fail2ban` and not
-`uosserver` (seen in the rehearsal, 2026-11-13; fleet-wide fix is PER-181).
-A fresh VM's health check fails on "Upgrade log not found" until
+minutes) and the fleet monitoring crons, including
+`/etc/monitoring/health_check.conf`, so the health check watches `uosserver`
+from the first run. Before PER-181 only `deploy_monitoring.yml` wrote that
+file, and the rehearsal's VM (2026-11-13) watched `ssh cron fail2ban` until
+it ran. A fresh VM's health check fails on "Upgrade log not found" until
 unattended-upgrades first runs, the next morning (2026-11-15: 48 runs, five
 pages).
 
