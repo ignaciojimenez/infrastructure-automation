@@ -39,13 +39,27 @@
     - fstab_check.rc != 0
   tags: [media, storage]
 
+- name: Check whether the external drive is already mounted
+  ansible.builtin.command: "mountpoint -q {{ external_drive_mount }}"
+  register: mount_before
+  failed_when: false
+  changed_when: false
+  when: external_drive_mount is defined
+  tags: [media, storage]
+
+# mount's exit code cannot say whether anything was mounted: with `nofail` in
+# fstab it exits 0 when the drive is absent, so this reported `changed` on every
+# run of a host without it (the test rig) while nothing was mounted. Only
+# mountpoint can say, so the task asks it after mounting.
 - name: Mount external drive
   become: true
-  ansible.builtin.command: "mount {{ external_drive_mount }}"
+  ansible.builtin.shell: "mount {{ external_drive_mount }} && mountpoint -q {{ external_drive_mount }}"
   register: mount_result
   failed_when: false
   changed_when: mount_result.rc == 0
-  when: external_drive_mount is defined
+  when:
+    - external_drive_mount is defined
+    - mount_before.rc != 0
   tags: [media, storage]
 
 - name: Verify external drive is mounted

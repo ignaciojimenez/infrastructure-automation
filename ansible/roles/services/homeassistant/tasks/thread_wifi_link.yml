@@ -74,7 +74,12 @@
   become: true
   ansible.builtin.command:
     cmd: "nmcli connection up {{ thread_wifi_link_profile }}"
-  when: thread_wifi_link_profile not in thread_wifi_link_active.stdout_lines
+  # A test container has no Wi-Fi radio and no VLAN 20 to join, so activation
+  # can only fail there (nmcli rc 4). The profile itself is still deployed and
+  # loaded above, which is the part a rig can prove.
+  when:
+    - not (is_test_environment | default(false))
+    - thread_wifi_link_profile not in thread_wifi_link_active.stdout_lines
   changed_when: true
   tags: [homeassistant, thread, network]
 

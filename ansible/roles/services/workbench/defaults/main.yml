@@ -257,13 +257,15 @@ builder_rig_timeout_seconds: 2700
 # one the rig cannot carry would fail every attempt that touches it. A change
 # to a function not listed still passes the base rig, and its PR says the role
 # was not exercised.
-# Probed 2026-12-01: workbench and audio_playback pass; audio_streaming since
-# 2026-12-05. homeassistant, media and agent do not converge on a fresh host
-# yet (PER-204).
+# Probed 2026-12-01: workbench and audio_playback pass; audio_streaming,
+# homeassistant, media and agent since 2026-12-05 (PER-204).
 builder_rig_functions:
   - "workbench:deb13"
   - "audio_playback:deb12"
   - "audio_streaming:deb12"
+  - "homeassistant:deb12"
+  - "media:deb12"
+  - "agent:deb13"
 
 builder_repo_url: "https://github.com/{{ gh_profile }}/infrastructure-automation.git"
 # Asked to review every builder PR, fix or hand-back, which is what notifies

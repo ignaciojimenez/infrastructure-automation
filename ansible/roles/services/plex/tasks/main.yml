@@ -221,6 +221,20 @@
     - backup_age_pubkey is defined and backup_age_pubkey != ''
   tags: [plex, backup, cron]
 
+# The role's own: on cobra smart_monitoring creates it, but that runs after
+# services.yml, so a fresh host has no directory to copy the heartbeat into.
+# Same owner, group and mode as smart_monitoring's, so the two never fight.
+- name: Ensure the monitoring scripts directory exists for the heartbeat
+  become: true
+  ansible.builtin.file:
+    path: "{{ scripts_dir }}/monitoring"
+    state: directory
+    owner: "{{ primary_user }}"
+    group: "{{ infrastructure_group }}"
+    mode: '0755'
+  when: vault_healthcheck_backup_plex is defined
+  tags: [plex, backup, monitoring]
+
 - name: Deploy Plex backup freshness heartbeat
   ansible.builtin.template:
     src: "{{ playbook_dir }}/../../scripts/common/heartbeat_backup.sh"
