@@ -4,6 +4,51 @@
 # injected as a config entry into .storage/core.config_entries by a small
 # idempotent helper. Credentials pass via the environment, never argv/logs.
 
+# HA writes core.config_entries on its first start, so on a fresh host it does
+# not exist until the container started in main.yml has booted. Without this
+# the injection only worked when slow image pulls happened to fall in between.
+- name: Wait for Home Assistant to create its config entry store
+  ansible.builtin.wait_for:
+    path: "{{ homeassistant_config_dir | default('/home/' + ansible_user + '/homeassistant') }}/.storage/core.config_entries"
+    timeout: 300
+    msg: >-
+      Home Assistant did not create .storage/core.config_entries within 300 s,
+      so the MQTT config entry cannot be injected. Check that the
+      {{ homeassistant_container_name | default('home-assistant') }} container
+      is running and look at its logs.
+  become: true
+  tags: [homeassistant, mqtt, ha_integration]
+
+# The file existing is not enough: a running HA holds the config entries in
+# memory and rewrites this file whenever one changes, so an entry written under
+# it is lost at its next save. Forced on the rig: injected one second into a
+# first start, the mqtt entry was gone 45 s later as HA added its own entries.
+# So write only with HA stopped, and stop it only when there is something to
+# write; a host that already has the entry is never touched.
+- name: Check whether Home Assistant already has an MQTT config entry
+  ansible.builtin.command:
+    argv:
+      - jq
+      - -e
+      - any(.data.entries[]; .domain == "mqtt")
+      - "{{ homeassistant_config_dir | default('/home/' + ansible_user + '/homeassistant') }}/.storage/core.config_entries"
+  become: true
+  register: ha_mqtt_entry
+  changed_when: false
+  # jq -e: 0 = present, 1 = absent; anything else is an unreadable store.
+  failed_when: ha_mqtt_entry.rc not in [0, 1]
+  check_mode: false
+  tags: [homeassistant, mqtt, ha_integration]
+
+- name: Stop Home Assistant before writing its config entry store
+  community.docker.docker_container:
+    name: "{{ homeassistant_container_name | default('home-assistant') }}"
+    state: stopped
+  become_user: "{{ ansible_user }}"
+  when: ha_mqtt_entry.rc == 1
+  notify: Restart Home Assistant
+  tags: [homeassistant, mqtt, ha_integration]
+
 - name: Inject Home Assistant MQTT config entry (idempotent)
   ansible.builtin.command:
     cmd: python3 -

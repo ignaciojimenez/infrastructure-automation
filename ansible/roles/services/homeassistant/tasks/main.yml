@@ -72,6 +72,22 @@
   notify: Restart Home Assistant
   tags: [homeassistant, config]
 
+# configuration.yaml has `script: !include scripts.yaml`, and a missing include
+# target fails the whole config load. HA only writes scripts.yaml itself when it
+# creates a default configuration.yaml, which never happens here because the
+# template above lands first. The script editor owns the file once it exists,
+# so create it empty (HA's own default) only when missing, never overwrite.
+- name: Create the UI-owned scripts.yaml include target (only if missing)
+  ansible.builtin.copy:
+    content: ""
+    dest: "{{ homeassistant_config_dir | default('/home/' + ansible_user + '/homeassistant') }}/scripts.yaml"
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: '0644'
+    force: false
+  notify: Restart Home Assistant
+  tags: [homeassistant, config]
+
 # HA creates .storage on first start, so on a fresh host it does not exist yet
 # when the Broadlink seed and the dashboards below write into it.
 - name: Ensure Home Assistant .storage directory exists
