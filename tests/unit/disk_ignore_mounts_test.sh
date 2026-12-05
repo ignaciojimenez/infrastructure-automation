@@ -55,6 +55,7 @@ if [ -z "$main_line" ]; then
 fi
 sed -n "1,$((main_line - 1))p" "$SCRIPT" > "$WORK/funcs.sh"
 run_disk() {
+    # shellcheck disable=SC2016  # literal: written for another shell to expand
     env "$@" sh -c '. "$1"; check_disk_usage' _ "$WORK/funcs.sh" > "$WORK/out" 2>&1
     rc=$?
 }
