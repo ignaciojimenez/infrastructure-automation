@@ -72,7 +72,10 @@ rig_access_template_storage: local
 rig_access_bridge: vmbr0
 rig_access_gateway: 10.30.40.254
 rig_access_nameserver: 10.30.40.254
-rig_access_rootfs_gb: 4
+# 10, not 4 (PER-212): the homeassistant role's images alone are ~3 GB, so a
+# 4 GB container converged at 93% and had no room for an image update. ZFS
+# allocates on write, so the bigger quota costs nothing until it is used.
+rig_access_rootfs_gb: 10
 rig_access_memory: 1024
 rig_access_swap: 512
 rig_access_cores: 1
