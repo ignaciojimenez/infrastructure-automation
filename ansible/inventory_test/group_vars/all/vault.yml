@@ -61,5 +61,10 @@ vault_proxmox_agent_token: "read_agent@pve!readonly=00000000-0000-4000-8000-0000
 vault_slack_read_token: "TTEST00000/BTEST00000/testrigfakenotarealwebhook00"
 vault_thread_wifi_link_psk: "testrigfakepassword00"
 vault_thread_wifi_link_ssid: "testrig_ssid"
+# The transmission role asserts the hash's shape and that the password hashes to
+# it: "{" + sha1(password + salt) + salt, with salt "testrig0".
+vault_transmission_rpc_password: "testrigfakepassword00"
+vault_transmission_rpc_password_hash: "{3e3c18525bb86b7e75d77bf2c38a001b99a67909testrig0"
+vault_transmission_rpc_username: "testrig"
 vault_unifi_readonly_password: "testrigfakepassword00"
 vault_unifi_readonly_user: "read_agent"
