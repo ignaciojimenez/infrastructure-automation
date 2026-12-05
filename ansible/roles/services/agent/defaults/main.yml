@@ -311,6 +311,7 @@ agent_linear_team_id: "321cb6ff-678a-4e87-b4e8-5c9464de53c8"         # PER
 agent_linear_project_id: "2efb28ec-c35f-4aa7-a859-ea3628095d75"      # Fleet
 agent_linear_todo_state_id: "ab858e0f-c915-4b4b-baf4-99706f9f8210"   # Todo
 agent_linear_done_state_id: "5e4e5d0d-d7df-4754-bf08-bf14f1862090"   # Done
+agent_linear_in_review_state_id: "2762373c-1bd9-4590-b6b5-98db44eb32f7"   # In Review: a fault held open by its builder PR (PER-177)
 agent_linear_fleet_label_id: "1215bd1c-a99a-4a04-babe-cea3558c085f"  # agent/fleet
 agent_linear_broken_label_id: "21bd5e64-d3f3-4906-bfcd-315e3194e5e6" # kind/broken
 agent_linear_builder_label_id: "1e0f001f-ff86-432a-ac22-22e8e987eb19" # builder

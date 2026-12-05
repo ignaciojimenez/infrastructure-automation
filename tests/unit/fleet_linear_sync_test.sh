@@ -44,6 +44,7 @@ python3 "$REPO_ROOT/tests/lib/render_j2.py" "$TEMPLATE" "$WORK/sync.sh" \
     agent_linear_project_id=proj-fleet \
     agent_linear_todo_state_id=state-todo \
     agent_linear_done_state_id=state-done \
+    agent_linear_in_review_state_id=state-in-review \
     agent_linear_fleet_label_id=label-fleet \
     agent_linear_broken_label_id=label-broken \
     agent_linear_builder_label_id=label-builder \
@@ -339,9 +340,114 @@ run $((MERGED + 8 * HOUR))
 if [ "$(ops commentCreate)" = 0 ]; then pass "the same merged PR is flagged only once"; else fail "flagged twice"; fi
 unset FAKE_GITHUB_PULLS
 
-printf '\n── Needs you: one needs/* label per issue, from facts\n'
+printf '\n── An open builder PR holds its issue open (PER-177)\n'
 
 labels_of() { python3 -c 'import json,sys; print(",".join(sorted(json.load(open(sys.argv[1]))["issues"][int(sys.argv[2])]["labelIds"])))' "$FAKE_LINEAR_DB" "$1"; }
+state_id_of() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["issues"][int(sys.argv[2])].get("stateId", ""))' "$FAKE_LINEAR_DB" "$1"; }
+# fresh_fault — one open issue for the disk finding, marked absent at T0 + 1 h.
+fresh_fault() {
+    rm -f "$FAKE_LINEAR_DB"; rm -rf "$WORK/state" "$AGENT_DIR/incidents"; mkdir -p "$WORK/state" "$AGENT_DIR/incidents"
+    echo '[]' > "$WORK/pulls.json"
+    sweep "$T0" "$ALL" "$DISK"
+    run "$T0"
+    REF=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["issues"][0]["identifier"])' "$FAKE_LINEAR_DB")
+    BR="builder/fleet-${REF#*-}"
+}
+export FAKE_GITHUB_PULLS="$WORK/pulls.json"
+GONE=$((T0 + HOUR))   # the sweep that first finds the fault absent
+
+fresh_fault
+printf '[%s]' "$(pr 41 "$BR" ignaciojimenez-builder o/r "fix(fleet#${REF#*-}): raise the threshold")" > "$WORK/pulls.json"
+sweep "$GONE" "$ALL"
+run "$GONE"
+sweep $((GONE + CLOSE)) "$ALL"
+run $((GONE + CLOSE))
+if [ "$RC" -eq 0 ] && [ "$(issue_state 0)" = started ] && [ "$(state_id_of 0)" = state-in-review ] &&
+   comments_of 0 | grep -q "^Not closed: the finding has been absent for 24h, but the builder's PR https://github.com/o/r/pull/41 is still open." &&
+   ! comments_of 0 | grep -q "Closed by agent-lxc"; then
+    pass "absent past the window with an open fix PR: not closed, moved to In Review, saying why"
+else
+    fail "open PR: rc=$RC state=$(issue_state 0)/$(state_id_of 0) $(cat "$WORK/out") / $(comments_of 0)"
+fi
+if grep -q "held for a PR 1, closed 0" "$WORK/out"; then pass "the run counts it as held, not closed"; else fail "summary: $(tail -1 "$WORK/out")"; fi
+sweep $((GONE + CLOSE + HOUR)) "$ALL"
+run $((GONE + CLOSE + HOUR))
+if [ "$RC" -eq 0 ] && [ "$(ops commentCreate)" = 0 ] && ! grep -q state-in-review "$FAKE_LINEAR_LOG" &&
+   [ "$(issue_state 0)" = started ]; then
+    pass "still open on the next sweep: no second comment, no second state write"
+else
+    fail "held twice: $(cat "$FAKE_LINEAR_LOG")"
+fi
+if [ "$(labels_of 0)" = "label-broken,label-fleet,label-laptop" ]; then
+    pass "a held issue stays on the morning list as needs/laptop"
+else
+    fail "held issue labels: $(labels_of 0)"
+fi
+printf '[%s]' "$(pr 41 "$BR" ignaciojimenez-builder o/r "fix(fleet#${REF#*-}): raise the threshold" "$(iso $((GONE + CLOSE + 2 * HOUR)))")" > "$WORK/pulls.json"
+sweep $((GONE + CLOSE + 2 * HOUR)) "$ALL"
+run $((GONE + CLOSE + 2 * HOUR))
+if [ "$RC" -eq 0 ] && [ "$(issue_state 0)" = completed ] && comments_of 0 | grep -q "Closed by agent-lxc fleet sweep — absent for 26h"; then
+    pass "the PR merged: the next sweep closes the issue as before"
+else
+    fail "merged PR: state=$(issue_state 0) $(cat "$WORK/out")"
+fi
+
+fresh_fault
+printf '[%s]' "$(pr 42 "$BR" ignaciojimenez-builder o/r "[hand-back] fleet#${REF#*-}: no fix passed the unit tests and the rig")" > "$WORK/pulls.json"
+sweep "$GONE" "$ALL"
+run "$GONE"
+sweep $((GONE + CLOSE)) "$ALL"
+run $((GONE + CLOSE))
+if [ "$(issue_state 0)" = started ] && comments_of 0 | grep -q "PR https://github.com/o/r/pull/42 is still open"; then
+    pass "an open hand-back holds the issue too: it waits for his decision"
+else
+    fail "hand-back: state=$(issue_state 0) $(cat "$WORK/out")"
+fi
+printf '[{"html_url":"https://github.com/o/r/pull/42","title":"[hand-back] fleet#%s: x","user":{"login":"ignaciojimenez-builder"},"head":{"ref":"%s","repo":{"full_name":"o/r"}},"merged_at":null,"state":"closed"}]' "${REF#*-}" "$BR" > "$WORK/pulls.json"
+sweep $((GONE + CLOSE + HOUR)) "$ALL"
+run $((GONE + CLOSE + HOUR))
+if [ "$RC" -eq 0 ] && [ "$(issue_state 0)" = completed ]; then
+    pass "the PR closed unmerged: the next sweep closes the issue"
+else
+    fail "closed PR: state=$(issue_state 0) $(cat "$WORK/out")"
+fi
+
+fresh_fault
+printf '[%s]' "$(pr 43 "builder/fleet-1" ignaciojimenez-builder o/r "fix(fleet#1): another issue"),$(pr 44 "$BR" mallory mallory/r "fix(fleet#${REF#*-}): from a fork")" > "$WORK/pulls.json"
+sweep "$GONE" "$ALL"
+run "$GONE"
+sweep $((GONE + CLOSE)) "$ALL"
+run $((GONE + CLOSE))
+if [ "$RC" -eq 0 ] && [ "$(issue_state 0)" = completed ]; then
+    pass "another issue's PR, or a fork's, holds nothing: closed after the window"
+else
+    fail "held by a PR that is not its own: state=$(issue_state 0) $(cat "$WORK/out")"
+fi
+
+fresh_fault
+sweep "$GONE" "$ALL"
+run "$GONE"
+FAKE_GITHUB_FAIL=1; export FAKE_GITHUB_FAIL
+sweep $((GONE + CLOSE)) "$ALL"
+run $((GONE + CLOSE))
+unset FAKE_GITHUB_FAIL
+if [ "$RC" -ne 0 ] && [ "$(issue_state 0)" = unstarted ] && [ "$(ops issueUpdate)" = 0 ] &&
+   grep -q "the builder's PRs could not be read; not closing" "$WORK/out"; then
+    pass "GitHub unreachable at the window: nothing closes, and the run fails (pages)"
+else
+    fail "closed blind: rc=$RC state=$(issue_state 0) $(cat "$WORK/out")"
+fi
+sweep $((GONE + CLOSE + HOUR)) "$ALL"
+run $((GONE + CLOSE + HOUR))
+if [ "$RC" -eq 0 ] && [ "$(issue_state 0)" = completed ]; then
+    pass "GitHub back and no PR: the next sweep closes it"
+else
+    fail "did not catch up: rc=$RC state=$(issue_state 0) $(cat "$WORK/out")"
+fi
+unset FAKE_GITHUB_PULLS
+
+printf '\n── Needs you: one needs/* label per issue, from facts\n'
+
 why_of() { sed -n 2p "$WORK/state/needs/$1" 2>/dev/null; }
 rm -f "$FAKE_LINEAR_DB"; rm -rf "$WORK/state" "$AGENT_DIR/incidents"; mkdir -p "$WORK/state" "$AGENT_DIR/incidents"
 sweep "$T0" "$ALL" "$DISK"

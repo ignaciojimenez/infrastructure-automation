@@ -10,7 +10,10 @@
 #   finding present, no open issue      -> open one (Todo, project Fleet)
 #   finding present, issue marked absent -> clear the mark
 #   finding gone, host observed          -> mark absent; close after
-#                                           CLOSE_AFTER_SECONDS absent
+#                                           CLOSE_AFTER_SECONDS absent, unless
+#                                           a builder PR for it is still open:
+#                                           then In Review until it is merged
+#                                           or closed (PER-177)
 #   finding gone, host NOT observed      -> nothing. A host that went dark
 #                                           proves nothing about its findings
 #
@@ -51,6 +54,7 @@ TEAM_ID="{{ agent_linear_team_id }}"
 PROJECT_ID="{{ agent_linear_project_id }}"
 TODO_STATE_ID="{{ agent_linear_todo_state_id }}"
 DONE_STATE_ID="{{ agent_linear_done_state_id }}"
+IN_REVIEW_STATE_ID="{{ agent_linear_in_review_state_id }}"
 FLEET_LABEL_ID="{{ agent_linear_fleet_label_id }}"
 BROKEN_LABEL_ID="{{ agent_linear_broken_label_id }}"
 URL_BASE="{{ agent_linear_incident_url_base }}"
@@ -322,7 +326,7 @@ open_issues=$(gql 'query($team: ID!, $label: ID!) {
     state: { type: { nin: ["completed", "canceled"] } }
   }) {
     pageInfo { hasNextPage }
-    nodes { id identifier createdAt labels { nodes { id } } attachments { nodes { url subtitle metadata } } }
+    nodes { id identifier createdAt state { id } labels { nodes { id } } attachments { nodes { url subtitle metadata } } }
   }
 }' "$(jq -n --arg t "$TEAM_ID" --arg l "$FLEET_LABEL_ID" '{team: $t, label: $l}')") || exit 1
 
@@ -339,11 +343,11 @@ printf '%s' "$open_issues" | jq -r --arg base "$URL_BASE" --arg st "$MARKER_SUBT
      ((.metadata.absent_since // "") | tostring)]
   | @tsv' > "$WORK/linear"
 
-# "<issue id>\t<created epoch or empty>\t<label ids, comma-separated>", for
-# the needs labels below.
+# "<issue id>\t<created epoch or empty>\t<label ids, comma-separated>\t
+# <state id or ->", for the needs labels and the PR hold below.
 printf '%s' "$open_issues" | jq -r '.issues.nodes[]
   | [.id, (try (.createdAt | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601 | tostring) catch ""),
-     ([.labels.nodes[]?.id] | join(","))] | @tsv' > "$WORK/meta" ||
+     ([.labels.nodes[]?.id] | join(",")), (.state.id? // "-")] | @tsv' > "$WORK/meta" ||
     die "could not read the issues Linear returned"
 
 issue_field() {
@@ -351,7 +355,7 @@ issue_field() {
     awk -F '\t' -v k="$1" -v c="$2" '$1 == k { print $c; exit }' "$WORK/linear"
 }
 
-opened=0 kept=0 marked=0 cleared=0 closed=0 waiting=0 unobserved=0 posted=0
+opened=0 kept=0 marked=0 cleared=0 closed=0 waiting=0 unobserved=0 posted=0 held=0
 
 # ── Present: open or keep ─────────────────────────────────────────────────
 
@@ -377,7 +381,7 @@ while read -r key; do
                 printf 'Alert in #home-alerts on **%s**, incident key `%s`. Tier 2 investigated it and judged that something must change: the repo, or the host by hand. Its plan says which.\n\n```\n' "$host" "$key"
                 cat "$WORK/findings/$key"
                 printf '```\n\n'
-                printf 'Machine-owned (`agent/fleet`): agent-lxc opened this and closes it once no alert has named the key for %sh, and then %sh more on sweeps that could see the host. The Tier 2 plan arrives as a comment. Remove `agent/fleet` to adopt it.\n\n' "$((INCIDENT_QUIET_SECONDS / 3600))" "$((CLOSE_AFTER_SECONDS / 3600))"
+                printf 'Machine-owned (`agent/fleet`): agent-lxc opened this and closes it once no alert has named the key for %sh, and then %sh more on sweeps that could see the host, once no builder PR for it is open. The Tier 2 plan arrives as a comment. Remove `agent/fleet` to adopt it.\n\n' "$((INCIDENT_QUIET_SECONDS / 3600))" "$((CLOSE_AFTER_SECONDS / 3600))"
                 printf 'Operator reference: docs/AGENT_LXC.md\n'
             } > "$WORK/desc"
         else
@@ -385,7 +389,7 @@ while read -r key; do
                 printf 'Tier 1 fleet sweep finding on **%s**, incident key `%s`.\n\n```\n' "$host" "$key"
                 cat "$WORK/findings/$key"
                 printf '```\n\n'
-                printf 'Machine-owned (`agent/fleet`): agent-lxc opened this and closes it once the finding has been absent for %sh on sweeps that could see the host. A Tier 2 plan, when there is one, arrives as a comment. Remove `agent/fleet` to adopt it.\n\n' "$((CLOSE_AFTER_SECONDS / 3600))"
+                printf 'Machine-owned (`agent/fleet`): agent-lxc opened this and closes it once the finding has been absent for %sh on sweeps that could see the host and no builder PR for it is open. A Tier 2 plan, when there is one, arrives as a comment. Remove `agent/fleet` to adopt it.\n\n' "$((CLOSE_AFTER_SECONDS / 3600))"
                 printf 'Operator reference: docs/AGENT_LXC.md\n'
             } > "$WORK/desc"
         fi
@@ -408,7 +412,83 @@ while read -r key; do
     printf '%s\n' "$key" >> "$WORK/active"
 done < "$WORK/current"
 
+# ── The builder's PRs, read once, before anything can close ──────────────
+#
+# The builder on workbench-lxc holds no Linear write. Every issue it works
+# ends in a draft PR on builder/fleet-<n> (PER-<n>; the identifier is kept out
+# so Linear cannot link the PR and close the issue on merge, TODO 50), from its
+# own GitHub account: either a fix or a "[hand-back]". This repo is public, so
+# reading them needs no token — and the Linear key must not go to GitHub, so
+# this curl has no -H.
+#
+# Only PRs by the builder's login, from this repo's own branches, count. A
+# fork can name a branch builder/fleet-1 too; that is not the builder.
+#
+# The list is read here, before the absent loop, because an open PR holds its
+# issue open (PER-177): closing the issue would take the PR off the morning
+# list while it still waits for review.
+
+# The builder's own tasks (label builder): his issues, not the machine's, so
+# only their needs label is ever touched, below. "<issue id>\t<identifier>\t
+# <label ids>". One carrying agent/fleet too is a fault, handled above.
+tasks=$(gql 'query($team: ID!, $labels: [ID!]!) {
+  issues(first: 100, filter: {
+    team: { id: { eq: $team } },
+    labels: { some: { id: { in: $labels } } },
+    state: { type: { nin: ["completed", "canceled"] } }
+  }) {
+    nodes { id identifier labels { nodes { id } } }
+  }
+}' "$(jq -n --arg t "$TEAM_ID" --arg b "$BUILDER_LABEL_ID" '{team: $t, labels: [$b]}')") || exit 1
+printf '%s' "$tasks" | jq -r --arg f "$FLEET_LABEL_ID" '.issues.nodes[]
+  | [.labels.nodes[]?.id] as $ids | select($ids | index($f) | not)
+  | [.id, .identifier, ($ids | join(","))] | @tsv' > "$WORK/tasks" ||
+    die "could not read the builder tasks Linear returned"
+
+prs_failed="" pulls_ok=0
+if [ -s "$WORK/linear" ] || [ -s "$WORK/tasks" ]; then
+    if curl -sS --max-time 30 -H 'Accept: application/vnd.github+json' \
+        "$PULLS_URL" > "$WORK/pulls" 2> "$WORK/pulls_err" &&
+       jq -e 'type == "array"' "$WORK/pulls" > /dev/null 2>&1; then
+        pulls_ok=1
+    else
+        # Not fatal to the reconciliation below; but a PR that never reaches
+        # its issue is the silent loss this exists to prevent, so the run
+        # still fails at the end and the wrapper pages.
+        prs_failed="could not read builder PRs from GitHub: $(head -c 200 "$WORK/pulls_err" "$WORK/pulls" 2>/dev/null | tr '\n' ' ')"
+    fi
+fi
+
+# newest_pr <identifier> — "<url>\t<title>\t<merged epoch or ->\t<state>"
+# of the builder's newest PR for that issue (GitHub lists newest first).
+# Never an empty field: a tab is whitespace to read, so two in a row
+# collapse and shift every later field.
+newest_pr() {
+    jq -r --arg b "builder/fleet-${1#*-}" --arg u "$BUILDER_LOGIN" --arg r "$BUILDER_REPO" '
+        [.[] | select(.head.ref == $b and .user.login == $u and .head.repo.full_name == $r)]
+        | first // empty
+        | [.html_url, (.title | gsub("[\t\n]"; " ")),
+           (if .merged_at then (.merged_at | fromdateiso8601 | tostring) else "-" end),
+           (.state // "open")] | @tsv' "$WORK/pulls"
+}
+
+# open_pr <identifier> — the URL of a builder PR for that issue that is
+# neither merged nor closed, or nothing. A fix and a hand-back both count:
+# either one is waiting for Ignacio.
+open_pr() {
+    _op=$(jq -r --arg b "builder/fleet-${1#*-}" --arg u "$BUILDER_LOGIN" --arg r "$BUILDER_REPO" '
+        [.[] | select(.head.ref == $b and .user.login == $u and .head.repo.full_name == $r
+                      and .merged_at == null and (.state // "open") == "open")]
+        | first // empty | .html_url' "$WORK/pulls")
+    case "$_op" in https://github.com/*/pull/[0-9]*) printf '%s' "$_op" ;; esac
+}
+
 # ── Absent: mark, wait, close ─────────────────────────────────────────────
+#
+# A close needs the PR list: without it, a missing PR would read as "no PR"
+# and the issue would close under an open one. So when GitHub cannot be read
+# nothing closes this run; the run fails at the end, and the next one catches
+# up, since the absence clock has kept running.
 
 while IFS="$_tab" read -r key id ref absent; do
     [ -n "$key" ] || continue
@@ -424,6 +504,28 @@ while IFS="$_tab" read -r key id ref absent; do
         echo "$ref $key: absent; marked"
         marked=$((marked + 1))
     elif [ $((NOW - absent)) -ge "$CLOSE_AFTER_SECONDS" ]; then
+        if [ "$pulls_ok" != 1 ]; then
+            echo "$ref $key: absent $(((NOW - absent) / 3600))h, but the builder's PRs could not be read; not closing"
+            held=$((held + 1))
+            continue
+        fi
+        pr_url=$(open_pr "$ref")
+        if [ -n "$pr_url" ]; then
+            _st=$(awk -F '\t' -v i="$id" '$1 == i { print $4; exit }' "$WORK/meta")
+            if [ "$_st" = "$IN_REVIEW_STATE_ID" ]; then
+                echo "$ref $key: absent $(((NOW - absent) / 3600))h; $pr_url still open, held"
+            else
+                printf 'Not closed: the finding has been absent for %sh, but the builder'"'"'s PR %s is still open. This issue waits in In Review and closes on the first sweep after that PR is merged or closed.\n' \
+                    "$(((NOW - absent) / 3600))" "$pr_url" > "$WORK/hold"
+                comment "$id" "$WORK/hold" || exit 1
+                mutate issueUpdate \
+                    'mutation($id: String!, $i: IssueUpdateInput!) { issueUpdate(id: $id, input: $i) { success } }' \
+                    "$(jq -n --arg id "$id" --arg s "$IN_REVIEW_STATE_ID" '{id: $id, i: {stateId: $s}}')" > /dev/null || exit 1
+                echo "$ref $key: absent $(((NOW - absent) / 3600))h; $pr_url still open, moved to In Review"
+            fi
+            held=$((held + 1))
+            continue
+        fi
         if [ -f "$HANDOFF_DIR/$key" ]; then
             printf 'Closed by agent-lxc — no alert has named this for over %sh, then absent for %sh on sweeps that observed %s.\n' \
                 "$((INCIDENT_QUIET_SECONDS / 3600))" "$(((NOW - absent) / 3600))" "$host" > "$WORK/close"
@@ -469,84 +571,47 @@ done < "$WORK/active"
 
 # ── The builder's draft PRs -> comments, once per PR ─────────────────────
 #
-# The builder on workbench-lxc holds no Linear write. Every issue it works
-# ends in a draft PR on builder/fleet-<n> (PER-<n>; the identifier is kept out
-# so Linear cannot link the PR and close the issue on merge, TODO 50), from its
-# own GitHub account: either a fix or a "[hand-back]". This repo is public, so
-# reading them needs no token — and the Linear key must not go to GitHub, so
-# this curl has no -H.
-#
-# Only PRs by the builder's login, from this repo's own branches, count. A
-# fork can name a branch builder/fleet-1 too; that is not the builder.
-#
-# A merged fix whose finding is still present MERGED_GRACE_SECONDS later gets
+# Read above, before the absent loop. A merged fix whose finding is still present MERGED_GRACE_SECONDS later gets
 # one more comment. Either it was never deployed, or it did not fix the fault.
 # The builder does not retry an issue it has finished, and should not: a fix
 # that merged and did not hold is the builder's judgement failing, which is a
 # human's call (TODO 51).
 
-# The builder's own tasks (label builder): his issues, not the machine's, so
-# only their needs label is ever touched, below. "<issue id>\t<identifier>\t
-# <label ids>". One carrying agent/fleet too is a fault, handled above.
-tasks=$(gql 'query($team: ID!, $labels: [ID!]!) {
-  issues(first: 100, filter: {
-    team: { id: { eq: $team } },
-    labels: { some: { id: { in: $labels } } },
-    state: { type: { nin: ["completed", "canceled"] } }
-  }) {
-    nodes { id identifier labels { nodes { id } } }
-  }
-}' "$(jq -n --arg t "$TEAM_ID" --arg b "$BUILDER_LABEL_ID" '{team: $t, labels: [$b]}')") || exit 1
-printf '%s' "$tasks" | jq -r --arg f "$FLEET_LABEL_ID" '.issues.nodes[]
-  | [.labels.nodes[]?.id] as $ids | select($ids | index($f) | not)
-  | [.id, .identifier, ($ids | join(","))] | @tsv' > "$WORK/tasks" ||
-    die "could not read the builder tasks Linear returned"
-
-prs_posted=0 prs_failed="" pulls_ok=0
-if [ -s "$WORK/linear" ] || [ -s "$WORK/tasks" ]; then
-    if curl -sS --max-time 30 -H 'Accept: application/vnd.github+json' \
-        "$PULLS_URL" > "$WORK/pulls" 2> "$WORK/pulls_err" &&
-       jq -e 'type == "array"' "$WORK/pulls" > /dev/null 2>&1; then
-        pulls_ok=1
-        while IFS="$_tab" read -r key id ref absent; do
-            [ -n "$ref" ] || continue
-            jq -r --arg b "builder/fleet-${ref#*-}" --arg u "$BUILDER_LOGIN" --arg r "$BUILDER_REPO" '
-                .[] | select(.head.ref == $b and .user.login == $u and .head.repo.full_name == $r)
-                | [.html_url, .title,
-                   (if .merged_at then (.merged_at | fromdateiso8601 | tostring) else "" end)] | @tsv' \
-                "$WORK/pulls" > "$WORK/prs_for"
-            while IFS="$_tab" read -r pr_url pr_title merged; do
-                case "$pr_url" in https://github.com/*/pull/[0-9]*) ;; *) continue ;; esac
-                if is_number "$merged" && [ $((NOW - merged)) -ge "$MERGED_GRACE_SECONDS" ] &&
-                   grep -qxF "$key" "$WORK/current" &&
-                   ! grep -qxF "persist $pr_url" "$PRS_POSTED_DIR/$ref" 2>/dev/null; then
-                    case "$pr_title" in '[hand-back]'*) ;; *)
-                        printf '**The builder'"'"'s fix did not clear this finding.** %s was merged %sh ago and the finding is still present. Either it is not deployed yet, or it did not fix the fault. The builder does not retry an issue it has finished, so this needs a human. Remove `agent/fleet` to adopt it.\n' \
-                            "$pr_url" "$(((NOW - merged) / 3600))" > "$WORK/pr_comment"
-                        comment "$id" "$WORK/pr_comment" || exit 1
-                        printf 'persist %s\n' "$pr_url" >> "$PRS_POSTED_DIR/$ref"
-                        echo "$ref: builder fix merged but finding persists — $pr_url"
-                        prs_posted=$((prs_posted + 1)) ;;
-                    esac
-                fi
-                grep -qxF "$pr_url" "$PRS_POSTED_DIR/$ref" 2>/dev/null && continue
-                case "$pr_title" in
-                    '[hand-back]'*) what="**Builder handed this back** — no fix passed the unit tests and the rig. Reasons are in the PR" ;;
-                    *) what="**Builder opened a draft PR** — tested with the unit tests and the rig; review and merge it by hand" ;;
+prs_posted=0
+if [ "$pulls_ok" = 1 ]; then
+    while IFS="$_tab" read -r key id ref absent; do
+        [ -n "$ref" ] || continue
+        jq -r --arg b "builder/fleet-${ref#*-}" --arg u "$BUILDER_LOGIN" --arg r "$BUILDER_REPO" '
+            .[] | select(.head.ref == $b and .user.login == $u and .head.repo.full_name == $r)
+            | [.html_url, .title,
+               (if .merged_at then (.merged_at | fromdateiso8601 | tostring) else "" end)] | @tsv' \
+            "$WORK/pulls" > "$WORK/prs_for"
+        while IFS="$_tab" read -r pr_url pr_title merged; do
+            case "$pr_url" in https://github.com/*/pull/[0-9]*) ;; *) continue ;; esac
+            if is_number "$merged" && [ $((NOW - merged)) -ge "$MERGED_GRACE_SECONDS" ] &&
+               grep -qxF "$key" "$WORK/current" &&
+               ! grep -qxF "persist $pr_url" "$PRS_POSTED_DIR/$ref" 2>/dev/null; then
+                case "$pr_title" in '[hand-back]'*) ;; *)
+                    printf '**The builder'"'"'s fix did not clear this finding.** %s was merged %sh ago and the finding is still present. Either it is not deployed yet, or it did not fix the fault. The builder does not retry an issue it has finished, so this needs a human. Remove `agent/fleet` to adopt it.\n' \
+                        "$pr_url" "$(((NOW - merged) / 3600))" > "$WORK/pr_comment"
+                    comment "$id" "$WORK/pr_comment" || exit 1
+                    printf 'persist %s\n' "$pr_url" >> "$PRS_POSTED_DIR/$ref"
+                    echo "$ref: builder fix merged but finding persists — $pr_url"
+                    prs_posted=$((prs_posted + 1)) ;;
                 esac
-                printf '%s: %s\n\n> %s\n' "$what" "$pr_url" "$pr_title" > "$WORK/pr_comment"
-                comment "$id" "$WORK/pr_comment" || exit 1
-                printf '%s\n' "$pr_url" >> "$PRS_POSTED_DIR/$ref"
-                echo "$ref: builder PR posted — $pr_url"
-                prs_posted=$((prs_posted + 1))
-            done < "$WORK/prs_for"
-        done < "$WORK/linear"
-    else
-        # Not fatal to the reconciliation above, which already happened; but
-        # a PR that never reaches its issue is the silent loss this exists to
-        # prevent, so the run still fails and the wrapper pages.
-        prs_failed="could not read builder PRs from GitHub: $(head -c 200 "$WORK/pulls_err" "$WORK/pulls" 2>/dev/null | tr '\n' ' ')"
-    fi
+            fi
+            grep -qxF "$pr_url" "$PRS_POSTED_DIR/$ref" 2>/dev/null && continue
+            case "$pr_title" in
+                '[hand-back]'*) what="**Builder handed this back** — no fix passed the unit tests and the rig. Reasons are in the PR" ;;
+                *) what="**Builder opened a draft PR** — tested with the unit tests and the rig; review and merge it by hand" ;;
+            esac
+            printf '%s: %s\n\n> %s\n' "$what" "$pr_url" "$pr_title" > "$WORK/pr_comment"
+            comment "$id" "$WORK/pr_comment" || exit 1
+            printf '%s\n' "$pr_url" >> "$PRS_POSTED_DIR/$ref"
+            echo "$ref: builder PR posted — $pr_url"
+            prs_posted=$((prs_posted + 1))
+        done < "$WORK/prs_for"
+    done < "$WORK/linear"
 fi
 
 # ── Needs you: at most one needs/* label per issue, from facts ────────────
@@ -581,18 +646,6 @@ fi
 
 needs_set=0
 if [ "$pulls_ok" = 1 ]; then
-    # newest_pr <identifier> — "<url>\t<title>\t<merged epoch or ->\t<state>"
-    # of the builder's newest PR for that issue (GitHub lists newest first).
-    # Never an empty field: a tab is whitespace to read, so two in a row
-    # collapse and shift every later field.
-    newest_pr() {
-        jq -r --arg b "builder/fleet-${1#*-}" --arg u "$BUILDER_LOGIN" --arg r "$BUILDER_REPO" '
-            [.[] | select(.head.ref == $b and .user.login == $u and .head.repo.full_name == $r)]
-            | first // empty
-            | [.html_url, (.title | gsub("[\t\n]"; " ")),
-               (if .merged_at then (.merged_at | fromdateiso8601 | tostring) else "-" end),
-               (.state // "open")] | @tsv' "$WORK/pulls"
-    }
     since_txt() {
         date -u -d "@$1" '+%d %b %H:%M UTC' 2>/dev/null || date -u -r "$1" '+%d %b %H:%M UTC'
     }
@@ -735,6 +788,6 @@ EOF
     done < "$WORK/tasks"
 fi
 
-echo "linear sync: $(wc -l < "$WORK/current" | tr -d ' ') incident(s) now ($(wc -l < "$WORK/alerts" | tr -d ' ') from alerts); opened $opened, kept $kept, cleared $cleared, marked absent $marked, waiting $waiting, closed $closed, unobserved $unobserved, plans posted $posted, builder PRs posted $prs_posted, needs labels moved $needs_set"
+echo "linear sync: $(wc -l < "$WORK/current" | tr -d ' ') incident(s) now ($(wc -l < "$WORK/alerts" | tr -d ' ') from alerts); opened $opened, kept $kept, cleared $cleared, marked absent $marked, waiting $waiting, held for a PR $held, closed $closed, unobserved $unobserved, plans posted $posted, builder PRs posted $prs_posted, needs labels moved $needs_set"
 [ -z "$prs_failed" ] || die "$prs_failed"
 exit 0
