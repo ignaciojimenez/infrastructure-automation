@@ -115,12 +115,17 @@
     allow_unauthenticated: true
   tags: [audio_streaming, liquidsoap]
 
+# Owned by the user the liquidsoap unit runs as, so it can write and recreate
+# its log. These were 0777 because, without an owner, root created them and
+# the daemon could not write.
 - name: Create liquidsoap log directory
   become: true
   ansible.builtin.file:
     path: /var/log/liquidsoap
     state: directory
-    mode: '0777'
+    owner: "{{ primary_user }}"
+    group: "{{ primary_user }}"
+    mode: '0755'
   tags: [audio_streaming, liquidsoap]
 
 - name: Set liquidsoap log file path
@@ -133,7 +138,12 @@
   ansible.builtin.file:
     path: "{{ liquidsoap_log_file }}"
     state: touch
-    mode: '0777'
+    owner: "{{ primary_user }}"
+    group: "{{ primary_user }}"
+    mode: '0644'
+    # Create it if missing; never bump the times of one liquidsoap is writing.
+    modification_time: preserve
+    access_time: preserve
   tags: [audio_streaming, liquidsoap]
 
 - name: Create liquidsoap script directory
@@ -271,16 +281,23 @@
   notify: restart detect_audio
   tags: [audio_streaming, detection]
 
-- name: Clear MPC playlist on hifipi
-  ansible.builtin.command: mpc --host={{ hifipi_ip }} clear
+# hifipi's MPD queue holds only this stream. Read it by URI (%file%): while it
+# plays, MPD shows the stream's name in place of the URL.
+- name: Read the MPC playlist on hifipi
+  ansible.builtin.command: mpc --host={{ hifipi_ip }} --format %file% playlist
   when: enable_audio_detection and not (is_test_environment | default(false))
+  register: mpc_queue
   changed_when: false
   failed_when: false
   tags: [audio_streaming, detection, mpc]
 
-- name: Add stream URL to hifipi MPC playlist
-  ansible.builtin.command: mpc --host={{ hifipi_ip }} add http://{{ ansible_default_ipv4.address }}:{{ icecast_port }}/{{ liqs_name }}.ogg
-  when: enable_audio_detection and not (is_test_environment | default(false))
+# Clearing stops playback, so rewrite the queue only when it is not already
+# just this stream.
+- name: Point the hifipi MPC playlist at the stream
+  ansible.builtin.shell: mpc --host={{ hifipi_ip }} clear && mpc --host={{ hifipi_ip }} add {{ mpc_stream_url }}
+  when:
+    - enable_audio_detection and not (is_test_environment | default(false))
+    - mpc_queue.stdout_lines | default([]) != [mpc_stream_url]
   register: mpc_add_result
   changed_when: mpc_add_result.rc == 0
   failed_when: false
