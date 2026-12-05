@@ -72,6 +72,9 @@ update_ha() {
     # Assistant restart per deploy, until the next update re-arms it. The
     # --log-* flags are the same trap: they must match log_driver/log_options
     # in the role, and without them an update drops log rotation.
+    # --stop-timeout is the quiet version of the same trap: the role ignores
+    # stop_timeout when comparing, so leaving it out here never shows up as a
+    # recreate, it just puts HA back on Docker's 10 s kill.
     log_message "🚀 Starting updated Home Assistant container..."
     if docker run -d \
         --name "$CONTAINER_NAME" \
@@ -83,6 +86,7 @@ update_ha() {
         --log-driver json-file \
         --log-opt max-size=10m \
         --log-opt max-file=3 \
+        --stop-timeout {{ homeassistant_stop_timeout }} \
         -e TZ="{{ timezone | default('Europe/Madrid') }}" \
         "$IMAGE_NAME"; then
         log_message "✅ New container started successfully"

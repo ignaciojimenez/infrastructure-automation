@@ -6,6 +6,10 @@
     name: "{{ homeassistant_container_name | default('home-assistant') }}"
     state: started
     restart: true
+    # Without it the module sends Docker t=10 explicitly, and an explicit t
+    # overrides the container's StopTimeout (measured on the rig: a container
+    # with StopTimeout=20 restarted in 3.2 s with t=3, 20.2 s without).
+    stop_timeout: "{{ homeassistant_stop_timeout }}"
   become_user: "{{ ansible_user }}"
 
 - name: Restart mosquitto

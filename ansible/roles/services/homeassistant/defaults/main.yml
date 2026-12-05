@@ -26,6 +26,19 @@ mosquitto_version: "2.1.2-alpine"
 # renovate: datasource=docker depName=cloudflare/cloudflared
 cloudflared_version: "2026.10.7"
 
+# Seconds Docker waits after SIGTERM before it SIGKILLs Home Assistant. Docker's
+# default is 10, which cut a real shutdown short: dockassist's stop on
+# 2026-11-28 logged "legacy-services: stopping", two "still running at
+# shutdown" executor warnings 4.6 s and 5.6 s in (HA joins stuck threads for up
+# to 10 s more), and no "finish process" line before the next start 11.3 s
+# later, so it was killed. On the rig (2026-12-05, HA 2026.12.0, few
+# integrations) HA exited in 1.9-4.0 s and the container stopped in 5.0-7.1 s.
+# 60 s is over three times the ~18 s the dockassist stop implies, and still far
+# below the 240 s the image gives HA itself (S6_SERVICES_GRACETIME). It is an
+# upper bound, not a delay. Used by the container task, the stop before the
+# MQTT injection, the restart handler and update_ha's `docker run`.
+homeassistant_stop_timeout: 60
+
 # Config directories
 homeassistant_config_dir: "/home/{{ ansible_user }}/homeassistant"
 matter_server_data_dir: "/home/{{ ansible_user }}/matter-server"

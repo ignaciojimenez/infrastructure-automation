@@ -6,6 +6,21 @@
 #   2. Download v2 ASCII-armored key (kept beside the keyring) → gpg --yes --dearmor → /etc/apt/keyrings/plexmediaserver.v2.gpg
 #   3. Register repo at https://repo.plex.tv/deb/ with signed-by pointing at the binary keyring
 
+# First, before anything refreshes apt: plex.sources names this keyring, so
+# while it is missing every apt cache update on the host fails (NO_PUBKEY),
+# this role's next task included, and the dearmor below gated on a changed
+# download is never reached. Forced on the rig: with only the .gpg deleted, the
+# converge failed at that first task. The armored key kept beside it is enough
+# to rebuild it; `creates`/`removes` make this run only in exactly that state.
+- name: Rebuild a missing Plex keyring from the kept armored key
+  become: true
+  ansible.builtin.command:
+    cmd: gpg --yes --dearmor -o /etc/apt/keyrings/plexmediaserver.v2.gpg /etc/apt/keyrings/plexmediaserver.v2.asc
+    creates: /etc/apt/keyrings/plexmediaserver.v2.gpg
+    removes: /etc/apt/keyrings/plexmediaserver.v2.asc
+  register: plex_keyring_rebuild
+  tags: [plex, repository]
+
 - name: Install packages required for Plex repository setup
   become: true
   ansible.builtin.apt:
@@ -80,8 +95,8 @@
   when: plex_key_download.changed
   tags: [plex, repository]
 
-# Under --check the dearmor above does not run, so on a host without the
-# keyring yet there is nothing to set: skip rather than fail the whole check.
+# Under --check neither dearmor runs, so on a host without the keyring yet
+# there is nothing to set: skip rather than fail the whole check.
 - name: Set Plex keyring permissions
   become: true
   ansible.builtin.file:
@@ -89,7 +104,7 @@
     mode: '0644'
     owner: root
     group: root
-  when: not (ansible_check_mode and plex_key_download.changed)
+  when: not (ansible_check_mode and (plex_key_download.changed or plex_keyring_rebuild.changed))
   tags: [plex, repository]
 
 # deb822_repository needs python3-debian even under --check; see
