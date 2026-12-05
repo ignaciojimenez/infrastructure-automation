@@ -81,6 +81,32 @@
         state: absent
       tags: [monitoring, scripts]
 
+    # Dead files in scripts_dir. `*~` is the backup Ansible's `backup: true`
+    # leaves, from copy tasks that once had it (Jan 2024 to Nov 2026).
+    # `monitoring_wrapper*` is the wrapper before enhanced_monitoring_wrapper:
+    # in 2026-12 no cron and no script called it. Git holds every version.
+    # Top level only, two patterns only. The config backups other tasks keep
+    # (sshd, apt, samba) live elsewhere and are a rollback net. A glob matches
+    # from the start of the name, so enhanced_monitoring_wrapper is safe.
+    - name: Find dead files in the scripts directory
+      ansible.builtin.find:
+        paths: "{{ scripts_dir }}"
+        patterns: ["*~", "monitoring_wrapper*"]
+        file_type: file
+        recurse: false
+        hidden: true
+      register: scripts_dir_dead_files
+      tags: [monitoring, scripts]
+
+    - name: Remove dead files from the scripts directory
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: "{{ scripts_dir_dead_files.files }}"
+      loop_control:
+        label: "{{ item.path | basename }}"
+      tags: [monitoring, scripts]
+
     # The critical-service list is inventory-driven, because a host that calls
     # a service something else should say so in inventory rather than in a
     # script shipped to all seven — opnsense's ssh rc script is `openssh`, and
