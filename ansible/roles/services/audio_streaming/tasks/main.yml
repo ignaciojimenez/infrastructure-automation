@@ -281,16 +281,23 @@
   notify: restart detect_audio
   tags: [audio_streaming, detection]
 
-- name: Clear MPC playlist on hifipi
-  ansible.builtin.command: mpc --host={{ hifipi_ip }} clear
+# hifipi's MPD queue holds only this stream. Read it by URI (%file%): while it
+# plays, MPD shows the stream's name in place of the URL.
+- name: Read the MPC playlist on hifipi
+  ansible.builtin.command: mpc --host={{ hifipi_ip }} --format %file% playlist
   when: enable_audio_detection and not (is_test_environment | default(false))
+  register: mpc_queue
   changed_when: false
   failed_when: false
   tags: [audio_streaming, detection, mpc]
 
-- name: Add stream URL to hifipi MPC playlist
-  ansible.builtin.command: mpc --host={{ hifipi_ip }} add http://{{ ansible_default_ipv4.address }}:{{ icecast_port }}/{{ liqs_name }}.ogg
-  when: enable_audio_detection and not (is_test_environment | default(false))
+# Clearing stops playback, so rewrite the queue only when it is not already
+# just this stream.
+- name: Point the hifipi MPC playlist at the stream
+  ansible.builtin.shell: mpc --host={{ hifipi_ip }} clear && mpc --host={{ hifipi_ip }} add {{ mpc_stream_url }}
+  when:
+    - enable_audio_detection and not (is_test_environment | default(false))
+    - mpc_queue.stdout_lines | default([]) != [mpc_stream_url]
   register: mpc_add_result
   changed_when: mpc_add_result.rc == 0
   failed_when: false

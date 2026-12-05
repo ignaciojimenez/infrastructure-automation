@@ -18,6 +18,9 @@ liquidsoap_mount_point: "/stream"
 liquidsoap_stream_name: "Stream"
 liquidsoap_stream_description: "Audio Stream"
 
+# The one entry in hifipi's MPD queue (the same URL detect_audio expects)
+mpc_stream_url: "http://{{ ansible_default_ipv4.address }}:{{ icecast_port }}/{{ liqs_name }}.ogg"
+
 # Vinyl now-playing state pushed to MQTT (HA reacts instantly instead of
 # waiting for its ~10s MPD poll — drives the amp plug automation)
 enable_vinyl_mqtt: true
