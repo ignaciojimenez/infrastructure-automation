@@ -198,6 +198,13 @@
       max-file: "3"
     env:
       TZ: "{{ timezone | default('Europe/Madrid') }}"
+    # Sets the container's StopTimeout, which `docker stop`/`restart` without
+    # -t honour (update_ha, stop_run_ha, backup_ha). community.docker compares
+    # stop_timeout with `ignore`, so changing it never recreates a running
+    # container: an existing one picks it up when it is next recreated.
+    # update_ha.j2's `docker run` must pass the same value, or its container
+    # silently drops it. Sized in defaults/main.yml.
+    stop_timeout: "{{ homeassistant_stop_timeout }}"
     state: started
   become_user: "{{ ansible_user }}"
   tags: [homeassistant, docker]

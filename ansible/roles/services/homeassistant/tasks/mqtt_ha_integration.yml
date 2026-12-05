@@ -44,6 +44,9 @@
   community.docker.docker_container:
     name: "{{ homeassistant_container_name | default('home-assistant') }}"
     state: stopped
+    # Explicit, so a container created before StopTimeout was set still gets
+    # the full grace; see homeassistant_stop_timeout in defaults/main.yml.
+    stop_timeout: "{{ homeassistant_stop_timeout }}"
   become_user: "{{ ansible_user }}"
   when: ha_mqtt_entry.rc == 1
   notify: Restart Home Assistant
