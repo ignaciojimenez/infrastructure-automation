@@ -3,7 +3,7 @@
 # Repo setup mirrors https://support.plex.tv/articles/235974187
 # (required since PMS v1.43.0 which migrated to a new repository):
 #   1. Remove any legacy plex* sources list entries
-#   2. Download v2 ASCII-armored key → gpg --yes --dearmor → /etc/apt/keyrings/plexmediaserver.v2.gpg
+#   2. Download v2 ASCII-armored key (kept beside the keyring) → gpg --yes --dearmor → /etc/apt/keyrings/plexmediaserver.v2.gpg
 #   3. Register repo at https://repo.plex.tv/deb/ with signed-by pointing at the binary keyring
 
 - name: Install packages required for Plex repository setup
@@ -58,11 +58,15 @@
   when: plex_key_url is defined
   tags: [plex, repository]
 
+# The armored download is kept next to the keyring, not in /tmp: get_url
+# compares against what is already at dest, and /tmp is emptied at boot, so the
+# first converge after every reboot re-downloaded and re-dearmored an unchanged
+# key and reported both as changed. Here it is `changed` only when Plex's key is.
 - name: Download Plex v2 signing key (ASCII-armored)
   become: true
   ansible.builtin.get_url:
     url: "{{ plex_key_url | default('https://downloads.plex.tv/plex-keys/PlexSign.v2.key') }}"
-    dest: /tmp/PlexSign.v2.asc
+    dest: /etc/apt/keyrings/plexmediaserver.v2.asc
     force: true
     mode: '0644'
   register: plex_key_download
@@ -71,7 +75,7 @@
 - name: Dearmor Plex v2 signing key to binary keyring
   become: true
   ansible.builtin.shell:
-    cmd: gpg --yes --dearmor -o /etc/apt/keyrings/plexmediaserver.v2.gpg /tmp/PlexSign.v2.asc
+    cmd: gpg --yes --dearmor -o /etc/apt/keyrings/plexmediaserver.v2.gpg /etc/apt/keyrings/plexmediaserver.v2.asc
     executable: /bin/bash
   when: plex_key_download.changed
   tags: [plex, repository]
