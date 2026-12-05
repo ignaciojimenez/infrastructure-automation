@@ -6,23 +6,6 @@
 - name: Deploy common monitoring scripts
   hosts: all
   become: true
-  vars:
-    # opnsense keeps local configuration under /usr/local/etc; anything the
-    # firewall does not own under /etc there is liable to be regenerated.
-    monitoring_config_dir: "{{ '/usr/local/etc/monitoring' if os_family == 'freebsd' else '/etc/monitoring' }}"
-    # PER-212: the rig's test-container root disks, which cwwk's df lists as
-    # its own and which the rig fills on purpose. Built from rig_access_vmids,
-    # the one list of VMIDs the rig may create, so the two cannot drift. The
-    # role's defaults are read as a file rather than loaded as vars_files:
-    # play vars outrank inventory, and would turn enable_rig_access back to
-    # false on cwwk. The path is local-zfs's: rpool/data/subvol-<id>-disk-0.
-    _rig_vmids: >-
-      {{ rig_access_vmids | default((lookup('file', playbook_dir ~
-      '/../roles/rig_access/defaults/main.yml') | from_yaml).rig_access_vmids) }}
-    disk_ignore_mounts: >-
-      {{ (_rig_vmids | map('string') | map('regex_replace', '^', '/rpool/data/subvol-')
-      | map('regex_replace', '$', '-disk-0') | list)
-      if enable_rig_access | default(false) | bool else [] }}
   tasks:
     # Was two tasks here, tagged `scripts` and `logs` respectively — so
     # `--tags scripts` created ~/.scripts, deployed all six common scripts,
@@ -107,61 +90,10 @@
         label: "{{ item.path | basename }}"
       tags: [monitoring, scripts]
 
-    # The critical-service list is inventory-driven, because a host that calls
-    # a service something else should say so in inventory rather than in a
-    # script shipped to all seven — opnsense's ssh rc script is `openssh`, and
-    # renaming `sshd` in the script would fix this fleet while breaking stock
-    # FreeBSD. system_health_check.sh keeps a working built-in default, so a
-    # host with no config file behaves exactly as it does today.
-    - name: Ensure monitoring config directory exists
-      ansible.builtin.file:
-        path: "{{ monitoring_config_dir }}"
-        state: directory
-        mode: '0755'
-      tags: [monitoring, scripts, config]
-
-    - name: Deploy the critical-service and disk-ignore lists where inventory defines one
-      ansible.builtin.copy:
-        dest: "{{ monitoring_config_dir }}/health_check.conf"
-        content: |
-          # Managed by ansible/playbooks/deploy_monitoring.yml — do not edit here.
-          # Sourced by system_health_check.sh.
-          {% if critical_services is defined %}
-          # The services whose absence is a fault on this host, named as this
-          # host's init system names them.
-          CRITICAL_SERVICES="{{ critical_services | join(' ') }}"
-          {% endif %}
-          {% if disk_ignore_mounts | length > 0 %}
-          # Disks reported but never alerted on: the rig's test containers.
-          DISK_IGNORE_MOUNTS="{{ disk_ignore_mounts | join(' ') }}"
-          {% endif %}
-        mode: '0644'
-      when: critical_services is defined or disk_ignore_mounts | length > 0
-      tags: [monitoring, scripts, config]
-
-    # A host dropped from both inventory settings must fall back to the
-    # built-in defaults rather than keeping whatever it was last told.
-    - name: Remove the health-check config where inventory defines neither list
-      ansible.builtin.file:
-        path: "{{ monitoring_config_dir }}/health_check.conf"
-        state: absent
-      when: critical_services is not defined and disk_ignore_mounts | length == 0
-      tags: [monitoring, scripts, config]
-
-    # check_runaway.sh (PER-10) never flags these process names. One per line,
-    # because ps prints some with spaces ("Plex Transcoder"). Every host gets a
-    # file. The header line is load-bearing: `copy` rejects empty `content` as
-    # "src (or content) is required", which failed every host with no list.
-    - name: Deploy the runaway-check ignore list
-      ansible.builtin.copy:
-        dest: "{{ monitoring_config_dir }}/runaway_ignore"
-        content: |
-          # Managed by deploy_monitoring.yml (inventory: runaway_ignore). One ps comm name per line.
-          {% for name in runaway_ignore | default([]) %}
-          {{ name }}
-          {% endfor %}
-        mode: '0644'
-      tags: [monitoring, scripts, config]
+    # health_check.conf and runaway_ignore. One writer, shared with the
+    # site.yml path (tasks/deploy_monitoring.yml) since PER-181.
+    - name: Write the inventory-driven monitoring config
+      ansible.builtin.import_tasks: tasks/monitoring_config.yml
 
     # Only restart when something was actually deployed. This previously ran
     # unconditionally, which made the whole playbook permanently report

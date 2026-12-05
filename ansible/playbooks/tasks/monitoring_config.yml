@@ -1,0 +1,86 @@
+---
+# The inventory-driven monitoring config: health_check.conf and runaway_ignore.
+# The one writer of both. Imported by playbooks/deploy_monitoring.yml and by
+# tasks/deploy_monitoring.yml, which site.yml reaches through services.yml.
+# Until PER-181 only the standalone playbook wrote them, so a host built with
+# site.yml alone watched the script's default `ssh cron fail2ban` and nothing
+# it actually runs.
+#
+# The vars are block vars, not play vars, so they travel with the tasks to both
+# entry points. Like play vars, they outrank inventory; that is why the rig
+# role's defaults are read as a file below and not loaded as vars_files, which
+# would turn enable_rig_access back to false on cwwk. `playbook_dir` is
+# ansible/playbooks from both entry points: deploy_monitoring.yml and
+# services.yml (imported by site.yml) both live there.
+#
+# The file headers still name deploy_monitoring.yml on purpose: changing them
+# would rewrite the file on every host for no behavioural change.
+- name: Write the inventory-driven monitoring config
+  tags: [monitoring, scripts, config, monitoring_config]
+  vars:
+    # opnsense keeps local configuration under /usr/local/etc; anything the
+    # firewall does not own under /etc there is liable to be regenerated.
+    monitoring_config_dir: "{{ '/usr/local/etc/monitoring' if os_family == 'freebsd' else '/etc/monitoring' }}"
+    # PER-212: the rig's test-container root disks, which cwwk's df lists as
+    # its own and which the rig fills on purpose. Built from rig_access_vmids,
+    # the one list of VMIDs the rig may create, so the two cannot drift. The
+    # path is local-zfs's: rpool/data/subvol-<id>-disk-0.
+    _rig_vmids: >-
+      {{ rig_access_vmids | default((lookup('file', playbook_dir ~
+      '/../roles/rig_access/defaults/main.yml') | from_yaml).rig_access_vmids) }}
+    disk_ignore_mounts: >-
+      {{ (_rig_vmids | map('string') | map('regex_replace', '^', '/rpool/data/subvol-')
+      | map('regex_replace', '$', '-disk-0') | list)
+      if enable_rig_access | default(false) | bool else [] }}
+  block:
+    # The critical-service list is inventory-driven, because a host that calls
+    # a service something else should say so in inventory rather than in a
+    # script shipped to all seven — opnsense's ssh rc script is `openssh`, and
+    # renaming `sshd` in the script would fix this fleet while breaking stock
+    # FreeBSD. system_health_check.sh keeps a working built-in default, so a
+    # host with no config file behaves exactly as it does today.
+    - name: Ensure monitoring config directory exists
+      ansible.builtin.file:
+        path: "{{ monitoring_config_dir }}"
+        state: directory
+        mode: '0755'
+
+    - name: Deploy the critical-service and disk-ignore lists where inventory defines one
+      ansible.builtin.copy:
+        dest: "{{ monitoring_config_dir }}/health_check.conf"
+        content: |
+          # Managed by ansible/playbooks/deploy_monitoring.yml — do not edit here.
+          # Sourced by system_health_check.sh.
+          {% if critical_services is defined %}
+          # The services whose absence is a fault on this host, named as this
+          # host's init system names them.
+          CRITICAL_SERVICES="{{ critical_services | join(' ') }}"
+          {% endif %}
+          {% if disk_ignore_mounts | length > 0 %}
+          # Disks reported but never alerted on: the rig's test containers.
+          DISK_IGNORE_MOUNTS="{{ disk_ignore_mounts | join(' ') }}"
+          {% endif %}
+        mode: '0644'
+      when: critical_services is defined or disk_ignore_mounts | length > 0
+
+    # A host dropped from both inventory settings must fall back to the
+    # built-in defaults rather than keeping whatever it was last told.
+    - name: Remove the health-check config where inventory defines neither list
+      ansible.builtin.file:
+        path: "{{ monitoring_config_dir }}/health_check.conf"
+        state: absent
+      when: critical_services is not defined and disk_ignore_mounts | length == 0
+
+    # check_runaway.sh (PER-10) never flags these process names. One per line,
+    # because ps prints some with spaces ("Plex Transcoder"). Every host gets a
+    # file. The header line is load-bearing: `copy` rejects empty `content` as
+    # "src (or content) is required", which failed every host with no list.
+    - name: Deploy the runaway-check ignore list
+      ansible.builtin.copy:
+        dest: "{{ monitoring_config_dir }}/runaway_ignore"
+        content: |
+          # Managed by deploy_monitoring.yml (inventory: runaway_ignore). One ps comm name per line.
+          {% for name in runaway_ignore | default([]) %}
+          {{ name }}
+          {% endfor %}
+        mode: '0644'
