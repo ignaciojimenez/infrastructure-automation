@@ -554,6 +554,12 @@ once, 6 h after a merge, if the finding is still present, for a human. This
 is unit-tested only (forced with the presence check removed). Waiting out
 6 h live would add nothing the fake clock doesn't show.
 
+*Corrected 2026-12-06 (PER-216):* the builder's finished state is per
+issue (`builder/fleet-<n>`), not per key. A recurrence filed as a new issue
+is new to the builder. What it lacked was the link: the new issue now names
+the one before, does not repeat its plan, and a fix merged there that did
+not hold sets `needs/decision`.
+
 **A test-procedure lesson:** renaming an incident record inside
 `~/.agent/incidents/` still counts as an open incident for the host. Tier 2
 anchored on it ("same incident, never cleared") and skipped its diagnostics,

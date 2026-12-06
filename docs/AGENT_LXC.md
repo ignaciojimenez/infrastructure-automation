@@ -88,11 +88,17 @@ cannot disagree. Its rules:
 - **Key absent, host observed:** the issue is marked absent and closed after 24 h, with the reason
   as a comment.
 - **Key absent, host not observed:** nothing. A dark host proves nothing about its other findings.
-- **A fault that returns after close:** a new issue.
+- **A fault that returns after close:** a new issue, with one comment naming the one before
+  (PER-216). The plan that issue already carries is not posted again, though the incident file
+  may still name it; a newer plan is. A builder fix merged on the earlier issue counts: if the
+  fault is still there 6 h after the merge, the new issue gets `needs/decision` naming that PR.
+  The record is `/var/lib/fleet-linear/keys/<key>`, every issue the key has had, oldest first.
 - **Tier 2 plans:** once investigate.sh has explained a key, the filer posts its plan file as a
   comment, once per plan. Tier 2 itself never touches Linear.
 - **What it reads:** `~/.agent/sweep_state.json`, which the sweep now writes on **every** run with
   the hosts it actually observed. `last_anomaly.json` can't serve, because it is never cleared.
+  A clean sweep only leaves `~/.agent/.anomaly_cleared`, so the next finding rewrites the
+  snapshot even when its text is the same, and Tier 2 looks again (PER-216).
 - **Alert hand-offs (2026-10-13):** the sweep sees failed units, disk and stale monitoring, but
   most faults page as a check's own "Script Failed", which only `investigate.sh --slack` reads.
   Its plan now carries `Action: repo-change | host-action | none` and `Fixes incidents: <keys>`

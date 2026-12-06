@@ -23,6 +23,9 @@ BACKOFF_MAX_SECONDS={{ agent_ssh_backoff_max_seconds }}
 FLEET_WIDE_THRESHOLD={{ agent_fleet_wide_threshold }}
 AGENT_DIR="{{ agent_state_dir }}"
 ANOMALY_FILE="$AGENT_DIR/last_anomaly.json"
+# Present after a clean sweep: the next finding is a new occurrence even if its
+# text matches the snapshot left in place (PER-216).
+CLEARED_FILE="$AGENT_DIR/.anomaly_cleared"
 BACKOFF_DIR="$AGENT_DIR/ssh_backoff"
 
 # ── OPNsense, which is read over its API and not over a shell ──────────────
@@ -869,6 +872,7 @@ write_sweep_state() {
 write_sweep_state || echo "WARN: could not write $AGENT_DIR/sweep_state.json" >&2
 
 if [ "$count" -eq 0 ]; then
+    : > "$CLEARED_FILE" 2>/dev/null || echo "WARN: could not write $CLEARED_FILE" >&2
     echo "Fleet OK — ${reachable}/${total} hosts reachable, no findings"
     exit 0
 fi
@@ -921,11 +925,15 @@ sed 's/^/❌ /' "$FINDINGS"
 # The timestamp line is excluded from the comparison because it changes on
 # every run by construction — comparing whole files would leave the guard just
 # as dead, in a subtler way.
-if [ -f "$ANOMALY_FILE" ] &&
+#
+# "Unchanged" means since the last sweep, not since the last snapshot: a clean
+# sweep leaves the snapshot in place, so a finding that clears and comes back
+# with the same text would otherwise never reach Tier 2 again (PER-216).
+if [ ! -f "$CLEARED_FILE" ] && [ -f "$ANOMALY_FILE" ] &&
    [ "$(grep -v '"timestamp":' "$ANOMALY_FILE")" = "$(grep -v '"timestamp":' "$SNAPSHOT")" ]; then
     echo "(findings unchanged since the last sweep — $ANOMALY_FILE left untouched)"
 else
-    mv -f "$SNAPSHOT" "$ANOMALY_FILE"
+    mv -f "$SNAPSHOT" "$ANOMALY_FILE" && rm -f "$CLEARED_FILE"
 fi
 
 exit 1

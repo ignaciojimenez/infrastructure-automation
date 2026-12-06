@@ -701,6 +701,139 @@ else
 fi
 unset FAKE_GITHUB_PULLS FAKE_SLACK_LOG
 
+printf '\n── A fault filed again after its issue closed (PER-216)\n'
+
+# The incident file outlives the issue (investigate.sh keeps it 30 days), so a
+# key that comes back still names the plan the closed issue already carries.
+# P1 is a repo-change plan whose Build check passed long ago: on its own it
+# would read as "the builder has opened no PR", the blame this must not lay.
+P1="$AGENT_DIR/plans/p1.md"
+P2="$AGENT_DIR/plans/p2.md"
+printf '# Raise the disk threshold\n\n- **Severity:** degraded\n- **Action:** repo-change\n- **Build check:** passed\n\nCause: the first look.\n' > "$P1"
+touch -t 202510010000 "$P1"
+issue_ref() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["issues"][int(sys.argv[2])]["identifier"])' "$FAKE_LINEAR_DB" "$1"; }
+comment_count() { python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["issues"][int(sys.argv[2])]["comments"]))' "$FAKE_LINEAR_DB" "$1"; }
+created_at() {  # created_at <issue index> <epoch> — the fake has no clock
+    python3 - "$FAKE_LINEAR_DB" "$1" "$(iso "$2")" <<'PY'
+import json, sys
+db = json.load(open(sys.argv[1]))
+db["issues"][int(sys.argv[2])]["createdAt"] = sys.argv[3]
+json.dump(db, open(sys.argv[1], "w"))
+PY
+}
+export FAKE_GITHUB_PULLS="$WORK/pulls.json"
+RETURN=$((T0 + 4 * HOUR + CLOSE))   # the sweep that finds the fault again
+
+# filed_then_closed [merged|unrecorded] — issue 0 opens for the disk finding,
+# gets P1 as a comment, and closes after a day absent. The incident file still
+# names P1 afterwards. "merged": a builder fix for it merged 2 h in.
+# "unrecorded": the issue was opened before the filer kept its key record.
+filed_then_closed() {
+    rm -f "$FAKE_LINEAR_DB"; rm -rf "$WORK/state" "$AGENT_DIR/incidents"; mkdir -p "$WORK/state" "$AGENT_DIR/incidents"
+    echo '[]' > "$WORK/pulls.json"
+    sweep "$T0" "$ALL" "$DISK"
+    run "$T0"
+    REF1=$(issue_ref 0)
+    [ "${1:-}" != unrecorded ] || rm -rf "$WORK/state/keys"
+    printf '%s %s %s\n' "$T0" "$T0" "$P1" > "$AGENT_DIR/incidents/$KEY"
+    if [ "${1:-}" = merged ]; then
+        printf '[%s]' "$(pr 61 "builder/fleet-${REF1#*-}" ignaciojimenez-builder o/r "fix(fleet#${REF1#*-}): raise the threshold" "$(iso $((T0 + 2 * HOUR)))")" > "$WORK/pulls.json"
+    fi
+    sweep $((T0 + HOUR)) "$ALL" "$DISK"
+    run $((T0 + HOUR))
+    sweep $((T0 + 3 * HOUR)) "$ALL"
+    run $((T0 + 3 * HOUR))
+    sweep $((T0 + 3 * HOUR + CLOSE)) "$ALL"
+    run $((T0 + 3 * HOUR + CLOSE))
+    if [ "$(issue_state 0)" != completed ] || ! comments_of 0 | grep -q "the first look"; then
+        fail "setup: $REF1 should carry P1 and be closed: state=$(issue_state 0) $(cat "$WORK/out")"
+    fi
+}
+
+filed_then_closed
+sweep "$RETURN" "$ALL" "$DISK"
+run "$RETURN"
+REF2=$(issue_ref 1)
+if [ "$RC" -eq 0 ] && [ "$(issues_total)" = 2 ] && ! comments_of 1 | grep -q -e "Tier 2 investigation plan" -e "the first look"; then
+    pass "the incident file still names P1: the new issue does not get P1 as news"
+else
+    fail "stale plan posted to $REF2: rc=$RC $(comments_of 1) / $(cat "$WORK/out")"
+fi
+if [ "$(comment_count 1)" = 1 ] && comments_of 1 | grep -q "^\*\*Filed before as $REF1\*\*"; then
+    pass "one comment on the new issue, naming the closed one"
+else
+    fail "link to $REF1: $(comment_count 1) comment(s): $(comments_of 1)"
+fi
+sweep $((RETURN + HOUR)) "$ALL" "$DISK"
+run $((RETURN + HOUR))
+if [ "$RC" -eq 0 ] && [ "$(ops commentCreate)" = 0 ]; then
+    pass "the next sweep posts neither P1 nor a second link"
+else
+    fail "next sweep wrote: $(cat "$FAKE_LINEAR_LOG")"
+fi
+printf '# Second look\n\nCause: P2, the fresh look.\n' > "$P2"
+printf '%s %s %s\n' "$RETURN" "$RETURN" "$P2" > "$AGENT_DIR/incidents/$KEY"
+sweep $((RETURN + 2 * HOUR)) "$ALL" "$DISK"
+run $((RETURN + 2 * HOUR))
+if [ "$(ops commentCreate)" = 1 ] && comments_of 1 | grep -q "P2, the fresh look"; then
+    pass "Tier 2 re-explains it on the new issue: P2 is posted"
+else
+    fail "P2 not posted: $(cat "$FAKE_LINEAR_LOG") / $(cat "$WORK/out")"
+fi
+
+filed_then_closed
+printf '# Second look\n\nCause: P2, the fresh look.\n' > "$P2"
+printf '%s %s %s\n' "$T0" $((RETURN - HOUR)) "$P2" > "$AGENT_DIR/incidents/$KEY"
+sweep "$RETURN" "$ALL" "$DISK"
+run "$RETURN"
+if [ "$RC" -eq 0 ] && comments_of 1 | grep -q "P2, the fresh look" && ! comments_of 1 | grep -q "the first look"; then
+    pass "Tier 2 wrote P2 after the close: the new issue gets P2"
+else
+    fail "P2 written after the close: rc=$RC $(comments_of 1) / $(cat "$WORK/out")"
+fi
+
+filed_then_closed merged
+sweep "$RETURN" "$ALL" "$DISK"
+run "$RETURN"
+created_at 1 "$RETURN"
+sweep $((RETURN + HOUR)) "$ALL" "$DISK"
+run $((RETURN + HOUR))
+REF2=$(issue_ref 1)
+if [ "$RC" -eq 0 ] && [ "$(labels_of 1)" = "label-broken,label-decision,label-fleet" ] &&
+   why_of "$REF2" | grep -q "https://github.com/o/r/pull/61 was merged .*h ago" &&
+   why_of "$REF2" | grep -q "did not hold" && ! why_of "$REF2" | grep -q "opened no PR"; then
+    pass "the closed issue's builder fix merged: the new issue names it as merged and not holding"
+else
+    fail "merged fix on $REF1: rc=$RC labels=$(labels_of 1) why=$(why_of "$REF2") / $(cat "$WORK/out")"
+fi
+
+filed_then_closed unrecorded
+sweep "$RETURN" "$ALL" "$DISK"
+run "$RETURN"
+created_at 1 "$RETURN"
+sweep $((RETURN + HOUR)) "$ALL" "$DISK"
+run $((RETURN + HOUR))
+REF2=$(issue_ref 1)
+if [ "$RC" -eq 0 ] && [ "$(labels_of 1)" = "label-broken,label-fleet" ] && ! why_of "$REF2" | grep -q "opened no PR"; then
+    pass "no PR anywhere and only the old plan: the builder is not blamed for not building it"
+else
+    fail "inherited plan: labels=$(labels_of 1) why=$(why_of "$REF2") / $(cat "$WORK/out")"
+fi
+if comments_of 1 | grep -q "^\*\*Filed before as $REF1\*\*"; then
+    pass "an issue opened before the key record existed is still linked"
+else
+    fail "unrecorded $REF1 not linked: $(comments_of 1)"
+fi
+sweep $((RETURN + 25 * HOUR)) "$ALL" "$DISK"
+run $((RETURN + 25 * HOUR))
+if [ "$(labels_of 1)" = "label-broken,label-decision,label-fleet" ] &&
+   why_of "$REF2" | grep -q "came back 25h ago.*no new Tier 2 plan"; then
+    pass "a day on with no fresh plan: needs/decision, saying nothing re-explained it"
+else
+    fail "unexplained recurrence: labels=$(labels_of 1) why=$(why_of "$REF2") / $(cat "$WORK/out")"
+fi
+unset FAKE_GITHUB_PULLS
+
 printf '\n── The credential never reaches argv\n'
 
 if grep -q "$TOKEN" "$FAKE_LINEAR_ARGV"; then

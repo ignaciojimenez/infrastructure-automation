@@ -31,7 +31,11 @@
 # Identity is an attachment on the issue whose URL carries the key, and the
 # absence mark lives in that attachment's metadata — the convention
 # todo-harness uses for agent/sec. Linear holds the state; this box keeps only
-# which plans it has already posted.
+# which plans it has already posted, and which issues each key has had.
+#
+# A key filed again after its issue closed (PER-216) gets a new issue with one
+# comment naming the one before. The plan that one already carries is not
+# posted again, and a builder fix merged on it counts for the new issue.
 #
 # 🔴 Runs as ROOT, from root's crontab, and is the only thing that can read the
 # Linear credential (AUTH_FILE, 0600 root). The model runs as its own account
@@ -81,6 +85,8 @@ INCIDENT_DIR="$AGENT_DIR/incidents"
 HANDOFF_DIR="$AGENT_DIR/handoff"
 INCIDENT_QUIET_SECONDS=$(( {{ agent_incident_quiet_hours }} * 3600 ))
 POSTED_DIR="$STATE_DIR/posted"
+# keys/<key>: every issue this filer has tracked for the key, oldest first.
+KEYS_DIR="$STATE_DIR/keys"
 PRS_POSTED_DIR="$STATE_DIR/builder_prs"
 # needs/<identifier>: the label this run set, then the reason the list shows.
 NEEDS_DIR="$STATE_DIR/needs"
@@ -129,7 +135,7 @@ if [ "$MODE" = sync ]; then
         die "sweep state is ${sweep_age}s old (limit ${STALE_AFTER_SECONDS}s) — Tier 1 has stopped writing it; reconciling nothing"
 fi
 
-mkdir -p "$POSTED_DIR" "$PRS_POSTED_DIR" "$NEEDS_DIR" || die "cannot create $STATE_DIR"
+mkdir -p "$POSTED_DIR" "$PRS_POSTED_DIR" "$NEEDS_DIR" "$KEYS_DIR" || die "cannot create $STATE_DIR"
 
 WORK=$(mktemp -d) || die "mktemp failed"
 trap 'rm -rf "$WORK"' EXIT INT TERM
@@ -355,6 +361,19 @@ issue_field() {
     awk -F '\t' -v k="$1" -v c="$2" '$1 == k { print $c; exit }' "$WORK/linear"
 }
 
+# previous_issue <key> <identifier> — the issue filed for the key before
+# that one, or nothing.
+previous_issue() {
+    awk -v r="$2" '$0 == r { if (p != "") print p; exit } { p = $0 }' "$KEYS_DIR/$1" 2>/dev/null
+}
+
+# Every open issue goes on its key's record, including one opened before the
+# record existed, so the issue after it can name it whoever closes it.
+while IFS="$_tab" read -r key id ref absent; do
+    [ -n "$ref" ] || continue
+    grep -qxF "$ref" "$KEYS_DIR/$key" 2>/dev/null || printf '%s\n' "$ref" >> "$KEYS_DIR/$key"
+done < "$WORK/linear"
+
 opened=0 kept=0 marked=0 cleared=0 closed=0 waiting=0 unobserved=0 posted=0 held=0
 
 # ── Present: open or keep ─────────────────────────────────────────────────
@@ -408,6 +427,18 @@ while read -r key; do
         printf '%s\t%s\t%s\t\n' "$key" "$id" "$ref" >> "$WORK/linear"
         echo "$ref $key: opened"
         opened=$((opened + 1))
+        # Filed before (PER-216): the incident file outlives the issue, so it
+        # may still name the plan the earlier issue carries. That plan is
+        # marked posted here, so only a newer one is.
+        prev=$(tail -1 "$KEYS_DIR/$key" 2>/dev/null)
+        printf '%s\n' "$ref" >> "$KEYS_DIR/$key"
+        if [ -n "$prev" ] && [ "$prev" != "$ref" ]; then
+            [ ! -f "$POSTED_DIR/$prev" ] || cp "$POSTED_DIR/$prev" "$POSTED_DIR/$ref"
+            printf '**Filed before as %s**, now closed or adopted; this issue tracks the fault from here. The Tier 2 plan already on %s is not posted again; a newer one will be. A builder fix merged on %s counts here: if the fault outlasts it, the needs label says so.\n' \
+                "$prev" "$prev" "$prev" > "$WORK/prev"
+            comment "$id" "$WORK/prev" || exit 1
+            echo "$ref $key: filed before as $prev; linked"
+        fi
     fi
     printf '%s\n' "$key" >> "$WORK/active"
 done < "$WORK/current"
@@ -629,6 +660,11 @@ fi
 #     the grace period                          fix the fault
 #   PR closed unmerged, still failing decision  he refused the fix; the
 #                                               builder will not try again
+#   filed before, and a builder fix   decision  the fix did not hold, or it
+#     merged on that issue, failing             is not deployed (PER-216)
+#     after the grace period
+#   filed before, only that issue's   decision  nothing has re-explained it;
+#     plan, for UNEXPLAINED_AFTER               the builder never saw a plan
 #   no PR, plan Action host-action    hands     the plan says what to do
 #   no PR, plan repo-change passed,   decision  the builder is stuck
 #     and no PR for UNEXPLAINED_AFTER
@@ -712,6 +748,37 @@ EOF
         is_number "$_opened" || _opened=$NOW
         pr_needs "$2" "$1" "$_opened" && return 0
         grep -qxF "$1" "$WORK/current" || return 0
+        # Filed again after an earlier issue closed (PER-216). A builder fix
+        # merged there and the fault is back: it did not hold. A plan that
+        # issue already carries is not this one's: the builder builds only
+        # from a plan posted here, so it is not the builder that is stuck.
+        _prev=$(previous_issue "$1" "$2")
+        if [ -n "$_prev" ]; then
+            _pr=$(newest_pr "$_prev")
+            IFS="$_tab" read -r _url _ptitle _merged _state <<EOF
+$_pr
+EOF
+            case "$_url" in https://github.com/*/pull/[0-9]*)
+                case "$_ptitle" in '[hand-back]'*) ;; *)
+                    if is_number "$_merged"; then
+                        if [ $((NOW - _merged)) -ge "$MERGED_GRACE_SECONDS" ]; then
+                            WANT=$NEEDS_DECISION_ID
+                            WHY="Filed before as $_prev, where $_url was merged $(((NOW - _merged) / 3600))h ago. \`$1\` fails again: the fix did not hold, or it is not deployed."
+                        fi
+                        return 0
+                    fi ;;
+                esac ;;
+            esac
+            if [ -n "$_plan" ] && [ "$(cat "$POSTED_DIR/$_prev" 2>/dev/null)" = "$_plan" ]; then
+                _back=$3
+                is_number "$_back" || _back=$NOW
+                if [ $((NOW - _back)) -ge "$UNEXPLAINED_AFTER_SECONDS" ]; then
+                    WANT=$NEEDS_DECISION_ID
+                    WHY="\`$1\` came back $(((NOW - _back) / 3600))h ago, after $_prev closed, and no new Tier 2 plan has explained it. The old plan is on $_prev."
+                fi
+                return 0
+            fi
+        fi
         _age=$((NOW - _opened))
         if [ -z "$_plan" ] || [ "$_plan" = - ] || [ ! -r "$_plan" ]; then
             if [ "$_age" -ge "$UNEXPLAINED_AFTER_SECONDS" ]; then
