@@ -17,13 +17,6 @@
   when: os_family == "debian"
   listen: "restart rsyslog"
 
-- name: Restart syslogd
-  ansible.builtin.service:
-    name: syslogd
-    state: restarted
-  when: os_family == "freebsd"
-  listen: "restart syslogd"
-
 - name: Reload systemd
   ansible.builtin.systemd:
     daemon_reload: true

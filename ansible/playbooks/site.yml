@@ -11,6 +11,13 @@
 # - Root with SSH keys (creates infrastructure user, then continues)
 # - Root with password (uses vault_bootstrap_password, creates infrastructure user)
 
+# ========== PHASE 0: Guard ==========
+# Refuses non-Debian hosts before anything connects: opnsense is GUI-managed,
+# and deploy_monitoring.yml is its Ansible entry point (PER-215).
+- name: Phase 0 - Refuse hosts site.yml does not build
+  ansible.builtin.import_playbook: system/site_guard.yml
+  tags: [always]
+
 # ========== PHASE 1: Bootstrap ==========
 # Creates user, sets up SSH keys, hardens security
 - name: Phase 1 - Bootstrap
@@ -46,10 +53,6 @@
 - name: Phase 5a - Debian platform configuration
   ansible.builtin.import_playbook: platform/debian.yml
   tags: [debian, platform]
-
-- name: Phase 5b - FreeBSD platform configuration
-  ansible.builtin.import_playbook: platform/freebsd.yml
-  tags: [freebsd, platform]
 
 - name: Phase 5c - Raspberry Pi platform configuration
   ansible.builtin.import_playbook: platform/raspberrypi.yml

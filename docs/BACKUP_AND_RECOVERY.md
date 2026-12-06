@@ -397,9 +397,9 @@ Ordered by rebuild complexity (highest risk first).
 4. Reboot — all interfaces, firewall rules, WireGuard tunnels, and DNS config will be restored
 5. Verify WireGuard tunnels come up: `wg show` via SSH
 6. Verify DNS resolution: `dig @localhost example.com`
-7. Run Ansible to deploy monitoring and backup scripts:
+7. Run Ansible to deploy monitoring and backup scripts. Use `deploy_monitoring.yml`, not `site.yml`: `site.yml` refuses opnsense (PER-215).
    ```bash
-   ansible-playbook ansible/playbooks/site.yml --limit opnsense
+   ansible-playbook ansible/playbooks/deploy_monitoring.yml --limit opnsense
    ```
 8. Verify crons: `crontab -l` on opnsense — all entries should have `#Ansible:` prefix
 
