@@ -420,7 +420,12 @@ repo_context() {
 # REPO_COMMIT, the code the model read:
 #
 #   - the ## Build spec section has each field, none empty or a <placeholder>;
-#   - Confidence is high;
+#   - Confidence is high. It grades the Root cause only: how sure the
+#     diagnosis is, never whether the fix can be built unattended;
+#   - Needs a human is "no" (or "none"): anything else is a step only a person
+#     can take (a decision, hands on a device, hardware), and is refused with
+#     the model's own words as the reason. A fix that needs a path the builder
+#     may not change is refused by the path rule below, which names the path;
 #   - Deployed matches repo is not "no": when the host runs other code than the
 #     repo, the fix may be a deploy, and a code change would be built blind;
 #   - Change names at least one path in backticks, and each one is relative,
@@ -429,8 +434,12 @@ repo_context() {
 #
 # A spec can pass and still be wrong; this stops the ones that are visibly
 # incomplete or name code that is not there, which is how Tier 2's plans
-# were failing the builder (docs/WORKBENCH.md).
-BUILD_SPEC_FIELDS="Root cause|Confidence|Disproof|Change|Must stop|Must keep|Out of scope"
+# were failing the builder (docs/WORKBENCH.md). Each refusal says which rule,
+# so a hand-back reads as a reason, not a grade: until 2026-12-06 Confidence
+# also stood for "a person must decide something", and both repo-change plans
+# since 2026-11-28 were refused as "medium" for reasons that were not the
+# diagnosis.
+BUILD_SPEC_FIELDS="Root cause|Confidence|Disproof|Change|Must stop|Must keep|Out of scope|Needs a human"
 build_check() {
     BC_WHY=""
     _bc_header() { printf '%s\n' "$1" | sed -n "s/^- \*\*$2:\*\*[[:space:]]*//p" | head -1; }
@@ -451,8 +460,23 @@ build_check() {
             esac
         done
         IFS=$_bc_ifs
+        # Both are graded on their first word, so the template's own line
+        # ("high | medium | low", "no | decision …") would pass as its first
+        # choice: a value still listing the choices is no answer.
+        for _bc_f in Confidence 'Needs a human'; do
+            case "$(_bc_header "$_bc_spec" "$_bc_f")" in
+                *'|'*) bc_no "$_bc_f lists the template's choices instead of one" ;;
+            esac
+        done
         _bc_conf=$(_bc_header "$_bc_spec" Confidence | awk '{print tolower($1)}' | tr -cd 'a-z')
-        [ -z "$_bc_conf" ] || [ "$_bc_conf" = high ] || bc_no "confidence is $_bc_conf, not high"
+        [ -z "$_bc_conf" ] || [ "$_bc_conf" = high ] || bc_no "root cause confidence is $_bc_conf, not high"
+        # Fails closed: only an explicit no is no. An empty field was named
+        # by the loop above.
+        _bc_human=$(_bc_header "$_bc_spec" 'Needs a human')
+        case "$(printf '%s' "$_bc_human" | awk '{print tolower($1)}' | tr -cd 'a-z')" in
+            ''|no|none) ;;
+            *) bc_no "needs a human: $(printf '%s' "$_bc_human" | cut -c1-160)" ;;
+        esac
     fi
     _bc_dep=$(_bc_header "$1" 'Deployed matches repo' | awk '{print tolower($1)}' | tr -cd 'a-z')
     [ "$_bc_dep" != no ] || bc_no "the deployed code differs from the repo, so the fix may be a deploy"

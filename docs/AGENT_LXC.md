@@ -284,7 +284,8 @@ Tuning levers if you want it cheaper: raise `agent_incident_quiet_hours` or
   seen: a real investigation using the clone.
 - **The Build check (2026-11-28).** A repo-change plan carries a `## Build spec`, and
   `investigate.sh` checks it against the clone at **Repo commit**, and against the paths the
-  builder may change (`builder_paths_*` in `group_vars/all/main.yml`), then stamps **Build check**:
+  builder may change (`builder_paths_*` in `group_vars/all/main.yml`), requires Confidence `high`
+  (of the Root cause only) and Needs a human `no` (2026-12-06), then stamps **Build check**:
   `passed`, `failed — <reasons>`, or `n/a (Action: …)`. It deletes any **Build check** or
   **Repo commit** line the model wrote first, because the builder's poller attempts a fault
   only on `passed` (WORKBENCH.md). The run log records the verdict as `Build check: …`.

@@ -222,8 +222,8 @@ handback() {
 # The second line is written by investigate.sh on agent-lxc, never by the
 # model: it deletes any line of that name from the model's output, then checks
 # the spec against the clone at the commit the model read (every field filled,
-# confidence high, every path to change exists there or is marked new, the
-# deployed code not known to differ). That clone is not on this box, so the
+# root cause confidence high, no human step needed, every path to change
+# exists there or is marked new, the deployed code not known to differ). That clone is not on this box, so the
 # check is made there and only its verdict is read here.
 #
 # Another Action waits: Tier 2 judged it a person's job, and its plan comment

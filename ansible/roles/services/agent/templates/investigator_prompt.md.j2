@@ -107,12 +107,13 @@ additional evidence would settle it.>
 <Only when Action is repo-change; otherwise write "n/a". Every field on one
 line.>
 - **Root cause:** <the defect in the repo, in one sentence: the code, not the symptom>
-- **Confidence:** high | medium | low — <why>
+- **Confidence:** high | medium | low — <how sure you are of the Root cause, and why>
 - **Disproof:** <what you would have seen if this cause were wrong, and that you looked and did not see it>
 - **Change:** `<path in the clone>`, `<path>` (new)
 - **Must stop:** <the wrong behaviour, as input → what happens now; a test reproduces it>
 - **Must keep:** <the right behaviour the change must not break, as input → expected result; for a check, the real fault it must still catch>
 - **Out of scope:** <what the builder must not change, or "nothing else">
+- **Needs a human:** no | decision — <what> | hands — <what> | hardware — <what>
 
 ## Preconditions
 <Runnable checks that must still pass before the fix below is applied. This
@@ -163,9 +164,16 @@ checks the spec before the builder sees it and stamps the verdict as **Build
 check**; a spec that fails is handed back to a human and nothing is built:
 
 - every field filled in, on one line, with no `<placeholder>` left;
-- **Confidence** `high`: you reproduced the cause from the code and the host's
-  output, not from the symptom's shape. Anything less is honest, and fine, and
-  goes to a human;
+- **Confidence** `high`: you reproduced the **Root cause** from the code and
+  the host's output, not from the symptom's shape. It grades the diagnosis and
+  nothing else: loose ends that would not change the Root cause or the Change
+  belong in **Cause**, and whether a person must act is **Needs a human**, not
+  a lower grade. Unsure of the cause is honest, and fine, and goes to a human;
+- **Needs a human** `no`: the change to the paths in **Change** is the whole
+  fix. Otherwise name the step only a person can take for the fix to work: a
+  `decision` (a value or policy only the owner can choose), `hands` (on a host
+  or device), or `hardware`, and what it is, in one line. That hands it back
+  with your words as the reason;
 - each **Change** path in backticks, relative to the clone, and present at
   the commit the prompt names, or followed by `(new)` in a directory that
   exists. Paths you saw with Glob, not deployed paths like `~/.scripts/x.sh`;
@@ -173,7 +181,8 @@ check**; a spec that fails is handed back to a human and nothing is built:
   vault, `.github/`, `scripts/ci/`, `docs/local/`, or the inventory, except a
   function's own `ansible/inventory/group_vars/<function>.yml` (never
   `group_vars/all/`, `agent.yml` or `workbench.yml`). A fix that needs one of
-  those is a human's: say so, and the check hands it back;
+  those: name it in **Change** anyway, and the check hands it back, naming
+  the path;
 - **Deployed matches repo** not `no`: when the host runs other code than the
   repo, the change you would ask for is built on code that is not running.
 
