@@ -365,8 +365,16 @@ and stderr. It reaches the next attempt and the hand-back PR. Like every
 `failure.md`, it is redacted first: Slack webhook paths, `sk-ant-`, GitHub and
 `xox?-` tokens become `[REDACTED]`. The repo is public. Nothing else changed:
 the hand-back title, which the filer matches, still reads "no change passed
-the unit tests and the rig". An attempt that failed because main is broken
-still counts as one of the two.
+the unit tests and the rig".
+
+**An attempt main broke is not counted.** When every failing suite fails on
+main too, the poller records `held <epoch> <main sha>`: the attempt is
+refunded, and the issue waits while main is still at that commit (read with an
+anonymous `git ls-remote` of the public repo; if main cannot be read, it keeps
+waiting). Once main moves, the issue is tried again. The daily cap is still
+charged, since the model run was real. A refund needs the commit the run
+tested (`base` in the job dir); without one, the attempt counts. If the change
+also broke suites of its own, it counts as usual.
 
 **Every PR asks Ignacio to review it (2026-11-29).** Until then no builder PR
 requested anyone, and the repo was not watched, so GitHub told nobody a PR

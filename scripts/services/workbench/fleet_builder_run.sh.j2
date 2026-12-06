@@ -161,6 +161,9 @@ fi
 git -C "$CLONE" worktree prune
 git -C "$CLONE" worktree add --quiet -B "$BRANCH" "$WT" origin/main || die "worktree add failed"
 cd "$WT" || die "cannot enter $WT"
+# The main this run tests against: the poller holds the issue on it if main
+# fails the same unit suites.
+git rev-parse HEAD > "$JOB/base" 2>/dev/null || :
 
 # open_pr <title prefix> <title rest> <body file> — draft only, against main;
 # reuse one that is already open on this branch (a run that died after

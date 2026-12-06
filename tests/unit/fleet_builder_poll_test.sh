@@ -59,6 +59,14 @@ case "$behaviour" in
     ok)      echo "noise"; echo "PR https://github.com/o/r/pull/$(printf '%s' "$ref" | tr -cd 0-9)"; exit 0 ;;
     fail)    echo "unit tests failed" > "$job/reason"; echo "FAILED: test_x" > "$job/failure.md"; exit 3 ;;
     decline) echo "full disk needs a human" > "$job/reason"; exit 4 ;;
+    fail_main|fail_main_nobase|fail_both)
+        [ "$behaviour" = fail_main_nobase ] || cat "$STUB_CTL/base" > "$job/base"
+        if [ "$behaviour" = fail_both ]; then
+            echo "unit suites failed: smoke; also failing on main, so main is broken: suite_a" > "$job/reason"
+        else
+            echo "unit suites fail on main too, so main is broken; fix main first: suite_a" > "$job/reason"
+        fi
+        echo "FAILED: suite_a" > "$job/failure.md"; exit 3 ;;
     hang)    echo $$ > "$STUB_CTL/$ref.pid"; sleep 30; exit 0 ;;
 esac
 EOF
@@ -78,10 +86,22 @@ python3 "$REPO_ROOT/tests/lib/render_j2.py" "$TEMPLATE" "$WORK/poll.sh" \
     builder_run_home="$WORK/home" \
     builder_run_script="$WORK/run.sh" \
     builder_run_as="" \
+    builder_repo_url="https://github.com/o/r.git" \
     builder_max_attempts=2 \
     builder_daily_cap=2 || exit 1
 
 cp "$REPO_ROOT/tests/lib/fake_linear_curl.py" "$WORK/bin/curl"
+
+# The fake GitHub: `git ls-remote` answers main's commit from $CTL/main_sha,
+# or fails (unreachable) when that file is absent. Every call is logged.
+cat > "$WORK/bin/git" <<'EOF'
+#!/bin/sh
+echo "git $*" >> "$STUB_CTL/git.log"
+case " $* " in *" ls-remote "*) ;; *) exit 2 ;; esac
+[ -s "$STUB_CTL/main_sha" ] || exit 128
+printf '%s\trefs/heads/main\n' "$(cat "$STUB_CTL/main_sha")"
+EOF
+chmod +x "$WORK/bin/git"
 chmod +x "$WORK/bin/curl"
 
 export FAKE_LINEAR_DB="$WORK/db.json"
@@ -451,6 +471,80 @@ if [ "$RC" -ne 0 ] && ! state PER-910 | grep -q '^final'; then
     pass "a 'PR' line that is not a github.com PR URL is not accepted as success"
 else
     fail "accepted a bogus PR URL: $(state PER-910)"
+fi
+
+
+printf '\n── Main broken: the attempt is not counted, and the issue waits for main\n'
+
+# A fresh stretch of days, after every earlier case is final or waiting.
+T9=$((T0 + 30 * DAY))
+# Drain what the cases above left open (PER-910 and friends), a day per run
+# so the cap never decides, until the poller has nothing to do.
+_k=0
+while [ "$_k" -lt 10 ]; do
+    run "$T9"; T9=$((T9 + DAY)); _k=$((_k + 1))
+    grep -q 'nothing to do' "$WORK/out" && break
+done
+SHA_A=$(printf 'a%.0s' $(seq 40)) SHA_B=$(printf 'b%.0s' $(seq 40)) SHA_C=$(printf 'c%.0s' $(seq 40))
+HB0=$(runs handback)
+seed PER-940 1
+echo fail_main > "$WORK/ctl/PER-940"
+printf '%s' "$SHA_A" > "$WORK/ctl/base"
+printf '%s' "$SHA_A" > "$WORK/ctl/main_sha"
+run "$T9"
+if state PER-940 | grep -q "^held [0-9]* $SHA_A main fails the same unit suites; attempt 1 not counted$" &&
+   [ "$(runs handback)" = "$HB0" ] && [ "$(state PER-940 | grep -c started)" = 1 ]; then
+    pass "a failure main shares is recorded as held on main's commit, with no hand-back"
+else
+    fail "not held: $(state PER-940) / $(cat "$WORK/out")"
+fi
+run $((T9 + 3600))
+if [ "$(state PER-940 | grep -c started)" = 1 ] && grep -q '1 held until main moves' "$WORK/out"; then
+    pass "main unchanged: the issue waits, and nothing is spent"
+else
+    fail "retried on the same broken main: $(state PER-940) / $(cat "$WORK/out")"
+fi
+rm -f "$WORK/ctl/main_sha"
+run $((T9 + 7200))
+if [ "$(state PER-940 | grep -c started)" = 1 ] && grep -q "cannot read main's commit; PER-940 stays held" "$WORK/out"; then
+    pass "main unreadable: the issue stays held (fails closed, spends nothing)"
+else
+    fail "attempted with main unknown: $(state PER-940) / $(cat "$WORK/out")"
+fi
+printf '%s' "$SHA_B" > "$WORK/ctl/main_sha"
+printf '%s' "$SHA_B" > "$WORK/ctl/base"
+run $((T9 + 10800))
+if [ "$(state PER-940 | grep -c started)" = 2 ] && state PER-940 | grep -q "^held [0-9]* $SHA_B .*attempt 2 not counted$" &&
+   [ "$(runs handback)" = "$HB0" ]; then
+    pass "main moved: retried as attempt 2; still broken, held again, and still not handed back"
+else
+    fail "after main moved: $(state PER-940) / $(cat "$WORK/out")"
+fi
+echo ok > "$WORK/ctl/PER-940"
+printf '%s' "$SHA_C" > "$WORK/ctl/main_sha"
+run $((T9 + DAY))
+if state PER-940 | grep -q '^final [0-9]* pr ' && [ -e "$WORK/ctl/PER-940.prompt.PER-940-3" ] &&
+   grep -q "FAILED: suite_a" "$WORK/ctl/PER-940.prompt.PER-940-3"; then
+    pass "main fixed: attempt 3 runs, carries attempt 2's failure, and opens its PR — two refunds left both attempts unspent"
+else
+    fail "no PR after main was fixed: $(state PER-940) / $(cat "$WORK/out")"
+fi
+
+seed PER-941 1
+echo fail_main_nobase > "$WORK/ctl/PER-941"
+run $((T9 + 2 * DAY))
+if ! state PER-941 | grep -q '^held ' && state PER-941 | grep -q '^attempt 1 [0-9]* failed unit suites fail on main too'; then
+    pass "no recorded base: the failure counts (a refund needs the commit to hold on)"
+else
+    fail "refunded without a base: $(state PER-941)"
+fi
+echo fail_both > "$WORK/ctl/PER-941"
+run $((T9 + 2 * DAY + 3600))
+if ! state PER-941 | grep -q '^held ' && [ "$(runs handback)" = $((HB0 + 1)) ] &&
+   state PER-941 | grep -q '^final [0-9]* handback '; then
+    pass "the change fails suites of its own too: counted, and handed back at the limit"
+else
+    fail "mixed failure refunded or not handed back: $(state PER-941) / $(cat "$WORK/out")"
 fi
 
 printf '\n── Neither secret reaches argv\n'

@@ -512,6 +512,13 @@ fi
 check_fail PER-955 breaks "unit suites failed" "unit tests that fail"
 printf '\n── Unit failures: which suites, and whether main fails them too\n'
 
+# The main it tested: the poller holds an issue on this commit when main
+# fails the same suites, so it must be main's commit as of this run.
+if [ "$(cat "$JOB/base" 2>/dev/null)" = "$(git -C "$WORK/origin.git" rev-parse main)" ]; then
+    pass "the run records the main commit it tested in base"
+else
+    fail "base: $(cat "$JOB/base" 2>&1) vs main $(git -C "$WORK/origin.git" rev-parse main)"
+fi
 # A suite the change broke: named, and its stderr reaches failure.md, redacted.
 if [ "$(cat "$JOB/reason")" = "unit suites failed: smoke" ]; then
     pass "the reason names the failing suite, from the runner's summary line"
