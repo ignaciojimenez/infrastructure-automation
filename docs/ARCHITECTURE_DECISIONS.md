@@ -375,12 +375,17 @@ set — see `docs/BACKUP_AND_RECOVERY.md`.
   `check_dns_health.sh`/`monitor_dns_failover.sh` as VPN-health probes) are a
   different, unaffected Mullvad service.
   
-- **Script-based failover — premise stale, not fixed.** `monitor_dns_failover.sh`
-  still assumes it can flip Unbound's forwarder to Cloudflare if all VPN
-  tunnels drop; there is no forwarder to flip. Its health probe still runs and
-  reports correctly. Tracked as drift in
-  [NETWORK.md](NETWORK.md#3-the-dns-failover-scripts-premise-no-longer-holds),
-  not yet cleaned up.
+- **Script-based failover — kept, and rebuilt on the API (2026-12-06, PER-217).**
+  Unbound forwards to the four in-tunnel Mullvad resolvers again (since
+  2026-11-15), so the premise holds. The 2025 script could never fire: `choco`
+  cannot write `config.xml`, and the failure was silent. Ignacio's call: keep
+  the safety net, including failing open to Cloudflare. It now *enables* one
+  script-owned `1.1.1.1` forwarder through the OPNsense API, as an API-only user
+  holding only *Services: Unbound*, and disables it on recovery. It never edits
+  `config.xml` and never touches the Mullvad entries, so GUI changes made during
+  an outage survive. A narrow sudo rule was rejected: `choco` already has
+  unrestricted sudo, and it would have kept the hand-edited `config.xml`. Every
+  failure pages Slack. See [DNS_FAILOVER.md](DNS_FAILOVER.md).
 
 ## Home Assistant Architecture (Updated November 2025)
 

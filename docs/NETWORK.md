@@ -57,7 +57,7 @@ Sections `1.`–`13.` under *Confirmed drift and defects* are numbered findings 
 - [⚠️ Confirmed drift and defects](#-confirmed-drift-and-defects)
   - [1. wg9 (Mullvad US3) is dead, and Quad9 is routed through it — RESOLVED](#1-wg9-mullvad-us3-is-dead-and-quad9-is-routed-through-it--resolved)
   - [2. cwwk bypasses the estate resolver — RESOLVED](#2-cwwk-bypasses-the-estate-resolver--resolved)
-  - [3. The DNS failover script's premise no longer holds](#3-the-dns-failover-scripts-premise-no-longer-holds)
+  - [3. The DNS failover script's premise no longer holds — RESOLVED](#3-the-dns-failover-scripts-premise-no-longer-holds--resolved)
   - [4. Two wg1 peers have never connected — RESOLVED](#4-two-wg1-peers-have-never-connected--resolved)
   - [5. One Ubiquiti device is a firmware generation behind — RETRACTED](#5-one-ubiquiti-device-is-a-firmware-generation-behind--retracted)
   - [6. Fleet name resolution has no fallback — RESOLVED](#6-fleet-name-resolution-has-no-fallback--resolved)
@@ -446,7 +446,7 @@ describing a different architecture:
 ```
 
 Layer 1 is not what is running. See
-[the failover script's premise](#3-the-dns-failover-scripts-premise-no-longer-holds).
+[the failover script's premise](#3-the-dns-failover-scripts-premise-no-longer-holds--resolved).
 
 ### ~~A second Unbound on loopback~~ — REMOVED 2026-11-20
 
@@ -627,32 +627,20 @@ local overrides. It also looks like an oversight rather than a decision: `9.9.9.
 is the default upstream baked into the **archived** Pi-hole role
 (`ansible/roles/services/pihole/`), which is where the address entered this estate.
 
-### 3. The DNS failover script's premise no longer holds
+### 3. ~~The DNS failover script's premise no longer holds~~ — RESOLVED
 
-`scripts/services/opnsense/monitor_dns_failover.sh` is running and healthy — its
-state file reads `healthy|0|9359|vpn`, i.e. **9359 consecutive successful checks**
-in `vpn` mode. Its health probe is sound: it independently queries the four
-Mullvad resolvers with `drill` and they answer.
+**Resolved 2026-12-06 (PER-217).** The premise came back on 2026-11-15, when
+Unbound began forwarding to the four Mullvad resolvers
+([above](#unbound-is-fully-recursive)). The remediation was worse than stale: as
+`choco` the script could never write `config.xml`, so its first `cp` killed it,
+silently, every minute. It is now rebuilt on the OPNsense API, and every failure
+pages. See [DNS_FAILOVER.md](DNS_FAILOVER.md).
 
-But its *premise* and its *remediation* both target a configuration that is not
-in use. The script exists to switch Unbound's forwarder to Cloudflare when all
-tunnels drop — and Unbound has no forwarder to switch, because it resolves
-recursively from root hints.
-
-**Why this is the dangerous kind of stale:** the script reports healthy and will
-keep reporting healthy. Nothing about its output reveals that its Layer 2
-protection is aimed at a setting that isn't there. It is green because its
-probe passes, not because the protection works.
-
-The good news is that the protection is also no longer *needed* in its original
-form — recursive Unbound does not depend on the Mullvad tunnels for resolution,
-so tunnels dropping should not break DNS at all. That makes this a cleanup, not
-an outage risk.
-
-*Not verified:* what the script actually does to `config.xml` if it ever fires,
-and whether that would newly *introduce* forwarding. Testing it means taking all
-twelve tunnels down, which is not something to do casually. **Read the script's
-`switch_to_fallback` path before trusting either outcome.**
+📌 Kept for the lesson. The state file read `healthy|0|9359|vpn` here and
+`healthy|0|24107|vpn` on 2026-12-06: green because the *probe* passed, while the
+*remediation* had never once been able to run. A safety net's health check has
+to exercise the switch, not just the trigger. The rebuilt script's hourly
+self-test calls the API it would switch with.
 
 ### 4. ~~Two `wg1` peers have never connected~~ — RESOLVED
 

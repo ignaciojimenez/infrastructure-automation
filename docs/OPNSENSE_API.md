@@ -192,6 +192,18 @@ the path is HTTPS-only and the credential is independently revocable.
 
 ---
 
+## A second API user: the DNS failover
+
+`dns_failover_api` is a separate API-only user, created the same way, with one
+privilege: *Services: Unbound*. It lets `monitor_dns_failover.sh` on the
+firewall switch one Unbound forwarder through the API instead of editing
+`config.xml`. Unlike `sweep_api`, it **writes**, so it is a separate credential,
+independently revocable. Never widen `sweep_api` to do this. Why that
+privilege, and what a leaked key costs:
+[DNS_FAILOVER.md](DNS_FAILOVER.md#the-api-user-and-the-trade-off).
+
+---
+
 ## TLS: the public key is pinned, the certificate is not
 
 ```sh

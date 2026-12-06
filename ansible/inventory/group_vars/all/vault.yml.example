@@ -39,6 +39,11 @@ vault_curlbin_password: "mypassword"
 vault_mqtt_username: "mqtt"
 vault_mqtt_password: "changeme"
 
+# OPNsense API-only user for monitor_dns_failover.sh: privilege "Services:
+# Unbound" only, no SSH key (docs/DNS_FAILOVER.md)
+vault_opnsense_failover_api_key: "replace-with-api-key"
+vault_opnsense_failover_api_secret: "replace-with-api-secret"
+
 # Dynamic DNS name for the home WAN (checked by opnsense check_ddns.sh)
 vault_ddns_hostname: "home.example.freemyip.com"
 
