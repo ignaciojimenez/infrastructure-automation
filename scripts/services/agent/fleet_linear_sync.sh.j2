@@ -632,8 +632,13 @@ if [ "$pulls_ok" = 1 ]; then
                 esac
             fi
             grep -qxF "$pr_url" "$PRS_POSTED_DIR/$ref" 2>/dev/null && continue
+            # A hand-back's reason is the tail of its title, as the workbench
+            # builder writes it (fleet_builder_run.sh); one not known here is
+            # not guessed at.
             case "$pr_title" in
-                '[hand-back]'*) what="**Builder handed this back** — no fix passed the unit tests and the rig. Reasons are in the PR" ;;
+                '[hand-back]'*'did not pass the Build check') what="**Builder handed this back** — the Tier 2 plan did not pass the Build check, so the builder did not build from it. Reasons are in the PR" ;;
+                '[hand-back]'*'passed the unit tests and the rig') what="**Builder handed this back** — no fix passed the unit tests and the rig. Reasons are in the PR" ;;
+                '[hand-back]'*) what="**Builder handed this back**. Reasons are in the PR" ;;
                 *) what="**Builder opened a draft PR** — tested with the unit tests and the rig; review and merge it by hand" ;;
             esac
             printf '%s: %s\n\n> %s\n' "$what" "$pr_url" "$pr_title" > "$WORK/pr_comment"
