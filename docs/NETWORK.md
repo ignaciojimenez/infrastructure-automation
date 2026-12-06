@@ -202,8 +202,8 @@ single always-on tunnel.
 | `wg0` | `wg0_mullvad_nl1` | NL | up — peer moved to `nl-ams-wg-301` on 2026-09-14 after its old relay went inactive ~2026-09-10 ([worked example](#replacing-a-mullvad-peer-runbook)) |
 | `wg2` | `wg0_mullvad_nl2` | NL | up — peer `nl-ams-wg-303` (xtom), replacing the inactive `nl-ams-wg-002`; when it was swapped was not recorded (found 2026-11-15) |
 | `wg3` | `wg0_mullvad_nl3` | NL | up — peer `nl-ams-wg-004` (31173) since 2026-11-15, after it was found with no peer and its gateway down; the old relay `nl-ams-wg-101` had left Mullvad's list by 2026-09-14 |
-| `wg4` | `wg0_mullvad_es1` | ES | up |
-| `wg5` | `wg0_mullvad_es2` | ES | up |
+| `wg4` | `wg0_mullvad_es1` | ES | up — peer `es-bcn-wg-102` (M247) since 2026-12-06, replacing the inactive HostRoyale `es-bcn-wg-001` (no handshake from 2026-11-28) |
+| `wg5` | `wg0_mullvad_es2` | ES | up — peer `es-bcn-wg-103` (M247) since 2026-12-06, replacing the inactive HostRoyale `es-bcn-wg-002` |
 | `wg6` | `wg0_mullvad_es3` | ES | down from ~2026-11-17 until re-keyed 2026-11-20: Mullvad rotated `es-bcn-wg-101`'s public key and the peer kept the old one (found by the 26.7.9 upgrade diff). Monitor changed by hand on 2026-11-22 from F-root (`192.5.5.241`), which read down through the ES3 exit for 38 h while the tunnel handshook, to `1.1.8.8` — the one monitor that is not a root server |
 | `wg7` | `wg0_mullvad_us1` | US | up — peer `us-nyc-wg-001` |
 | `wg8` | `wg0_mullvad_us2` | US | up — peer `us-nyc-wg-002` |
@@ -280,13 +280,20 @@ the faults that needed a hand at 38 hours or more; the reasoning is in
 failure, and an automated swap that picks wrong takes two VLANs offline. What tells
 you to run it is agent-lxc's relay signal (`mullvad_relay_signal.sh`): it alerts
 `#home-alerts` when a relay a peer uses goes inactive, drops out of Mullvad's list,
-publishes a public key other than the one pinned for its peer, or comes back, and
+publishes a public key other than the one its peer uses, or comes back, and
 posts weekly reminders to `#home-logging` while it stays that way.
+
+**The GUI change is the whole procedure (since 2026-12-06).** Nothing in this repo
+names the relays: the signal reads the firewall's peers each run, so it follows a
+swap on its own. And `check_wg.sh` re-applies routing within 10 minutes when a
+tunnel's gateway address or monitor does not leave by its own `wgN` — which a peer
+change in the GUI causes every time (worked example below) — and posts that it did
+to `#home-logging`.
 
 **A new public key is a one-field fix, not a swap.** Mullvad rotated
 `es-bcn-wg-101`'s key around 2026-11-17 while the relay stayed active, and ES3 never
-handshook again (0 B received). Set the peer's public key to the one in the alert,
-then run steps 3–4 and 6; skip choosing a relay.
+handshook again (0 B received). Set the peer's public key to the one in the alert
+(step 2); skip choosing a relay.
 
 **Decide before touching anything.** Mullvad marks relays inactive for maintenance
 as well as before retirement, and neither its relay API nor its servers page says
@@ -307,27 +314,15 @@ peer when its group is short of healthy members, not on the first alert.
    group membership untouched — a new tunnel means redoing all five. Deleting an
    instance **leaves its `wgN` interface behind**, up and unconfigured, until
    `ifconfig wgN destroy`.
-3. **Re-apply routing.** Changing a peer does **not** re-add the gateway's routes. Run,
-   as root, `/usr/local/etc/rc.routing_configure` (the gateway-apply path). Avoid
-   `configctl interface reconfigure optN` for this: it also reloads DHCP and DNS.
-4. **Verify on the firewall** (as root):
-   ```
-   route -n get <monitor IP>              # interface must be the tunnel (wgN), not vlan0.300
-   wg show wgN latest-handshakes          # recent
-   pluginctl -r return_gateways_status    # the gateway: status none, 0% loss
-   pfctl -sr | grep route-to              # the VLAN 40/80 rule routes to the tier you expect
-   ```
-5. **Verify from the estate:** agent-lxc's exit
-   (`curl -s https://am.i.mullvad.net/json` names the new relay), and Spotify from
-   hifipi if its exception rule was touched.
-6. **Update the repo:** regenerate `agent_mullvad_relays` in
-   `ansible/inventory/group_vars/agent.yml` from the firewall's config, never by hand:
-   `ssh opnsense 'sudo -n cat /conf/config.xml' | bin/mullvad-relays -` (or a backup
-   `bin/opnsense-validate pre` wrote). It prints hostnames, public keys and labels
-   only. Then deploy the agent role (`services.yml --limit agent-lxc --tags agent`,
-   `--check` first). A relay changed on the firewall but not here is one the signal
-   silently stops watching; a key changed without its pin keeps the alert standing.
-7. **Update the table above.**
+3. **Verify.** Within 10 minutes `#home-logging` shows check_wg's "ACTIONS TAKEN:
+   re-applied routing" naming the gateway, and a minute later its gateway reads up
+   (*System → Gateways*). To skip the wait, the same action from a shell on the
+   firewall is `configctl interface routes configure` (no sudo; with dots instead of
+   spaces it prints "Action not allowed or missing" and still exits 0). Avoid
+   `configctl interface reconfigure optN`: it also reloads DHCP and DNS. For
+   traffic, agent-lxc's exit (`curl -s https://am.i.mullvad.net/json` names the
+   new relay), and Spotify from hifipi if its exception rule was touched.
+4. **Update the table above.**
 
 🔴 When reading `/conf/config.xml` from a shell, **whitelist the fields you print.** A
 blacklist filter printed two WireGuard preshared keys into a session on 2026-09-13.
@@ -337,8 +332,20 @@ and the group failed over to NL3, whose exit Spotify refused. The peer was moved
 `nl-ams-wg-301` (active, xtom). The tunnel handshook at once, yet dpinger showed NL1
 **down at 100% loss**: its far-gateway (`10.64.0.1`) and monitor routes still pointed
 at the WAN, so the monitor pinged from the tunnel address out the wrong interface.
-Step 3 put both routes back on `wg0`. `wg13` was the leftover of a first attempt at
-building a new tunnel instead (step 2).
+Re-applying routing put both routes back on `wg0`. `wg13` was the leftover of a
+first attempt at building a new tunnel instead (step 2).
+
+**Why the routes go (2026-12-06, ES1/ES2).** Both peers were moved in the GUI to
+`es-bcn-wg-102`/`-103`; both tunnels handshook, and both gateways stayed down at
+100 % loss, which read as their root-server monitors being dead. They were not:
+`wg4`/`wg5` had no routes at all. Read from 26.7.9's source and logs: with
+"Disable routes" set (every Mullvad instance), applying a peer change reloads it in
+place — `wg syncconf`, then the tunnel address re-added — and never re-runs routing;
+routing had run six times in the 30 minutes before the change without needing to
+add those routes, and its first run after logged "setting inet interface route to
+10.64.0.4 via wg4". That the address re-add is what drops them is inferred, not
+forced. check_wg's DNS verdict blamed the relay, because its query left by the WAN
+too.
 
 ### Inbound — `wg1_server` (road warrior)
 

@@ -251,20 +251,17 @@
 #
 # A signal, not a check: when a relay one of OPNsense's WireGuard peers uses
 # changes state in Mullvad's own relay list, it posts to #home-alerts; weekly
-# reminders and its own trouble reading the list go to #home-logging. It never
-# fails because a relay is down. It reads a public API and nothing else — no
-# OPNsense API call, so no new privilege on the read-only key.
+# reminders and its own trouble reading its inputs go to #home-logging. It never
+# fails because a relay is down. Which relays: the firewall's peers, read each
+# run over the sweep's API key (privilege "VPN: WireGuard: Status"), so a peer
+# changed in the GUI needs nothing here.
 # ============================================================
 
-- name: Deploy the Mullvad relay list
+- name: Remove the relay list the signal used to read
   become: true
-  ansible.builtin.copy:
-    dest: "{{ agent_mullvad_relays_file }}"
-    content: "# Managed by Ansible (agent_mullvad_relays): <hostname> <public key> <label>\n{% for r in agent_mullvad_relays %}{{ r.hostname }} {{ r.pubkey | default('') }} {{ r.label | default('') }}\n{% endfor %}"
-    owner: "{{ primary_user }}"
-    group: "{{ infrastructure_group }}"
-    mode: '0644'
-  when: enable_mullvad_relay_signal | bool
+  ansible.builtin.file:
+    path: "{{ agent_state_dir }}/mullvad_relays.list"
+    state: absent
   tags: [agent, monitoring, mullvad]
 
 - name: Deploy the Mullvad relay signal script
@@ -298,9 +295,11 @@
       {{ alert_token }}
       {{ scripts_dir }}/mullvad_relay_signal.sh
       {{ logging_token }}
-      {{ agent_mullvad_relays_file }}
+      {{ agent_opnsense_api_creds_path }}
       {{ agent_state_dir }}
       {{ alert_token }}
+      {{ agent_opnsense_api_ip }}
+      {{ agent_opnsense_api_pubkey_pin }}
       >> {{ logs_dir }}/mullvad_relay_signal.log 2>&1
     user: "{{ primary_user }}"
     state: "{{ 'present' if enable_mullvad_relay_signal | bool else 'absent' }}"

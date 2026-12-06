@@ -30,8 +30,28 @@
     - check_dns_health.sh
     - check_guest_agent.sh
     - check_system_health.sh
-    - check_vpn_gateway.sh
     - monitor_dns_failover.sh
+  become: true
+
+# check_vpn_gateway.sh, retired 2026-12-06. It claimed to detect Mullvad
+# failover from the default route and the first tunnel's endpoint, but failover
+# here is policy routing (route-to), which neither shows; what it would have
+# paged on as "automatic failover" was a peer changed by hand. check_wg judges
+# the gateway groups, and agent-lxc's relay signal follows the peers.
+- name: Remove the retired VPN gateway tracking check
+  ansible.builtin.cron:
+    name: "OPNsense VPN gateway tracking"
+    user: "{{ infrastructure_user }}"
+    state: absent
+  become: true
+
+- name: Remove the retired VPN gateway tracking files
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ scripts_dir }}/monitoring/check_vpn_gateway.sh"
+    - /var/run/monitoring-state/vpn_gateway_state.json
   become: true
 
 - name: Remove legacy hyphenated monitoring scripts
@@ -184,11 +204,6 @@
       heartbeat: "daily"
       monitoring_name: "opnsense_health"
       script: "check_system_health.sh"
-    - name: "OPNsense VPN gateway tracking"
-      minute: "*/15"
-      heartbeat: "never"
-      monitoring_name: "opnsense_vpn_gateway"
-      script: "check_vpn_gateway.sh"
   become: true
   become_user: "{{ infrastructure_user }}"
 
