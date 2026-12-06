@@ -12,7 +12,11 @@
 # nothing touches this machine outside $WORK. monitoring_config_dir is pointed
 # at $WORK by extra var, which outranks the writer's block var; the dir's own
 # Debian/FreeBSD choice is therefore not covered here. Needs ansible-playbook;
-# no host, no vault.
+# no host, no vault. The suite runs from the repo, so its ansible.cfg applies,
+# and that names bin/vault_pass.sh: a macOS Keychain call that exits 1 on
+# Linux and aborts Ansible before any play. The vault password is therefore
+# tests/lib/no_vault_pass.sh, as in the rig: the suite runs on the workbench,
+# and anything reaching for the fleet's vault fails closed.
 
 set -u
 
@@ -39,6 +43,7 @@ run() { # <entry playbook> <out dir> <extra-vars JSON> → exit status
     mkdir -p "$2"
     ANSIBLE_LOCALHOST_WARNING=false ANSIBLE_INVENTORY_UNPARSED_WARNING=false \
         ANSIBLE_RETRY_FILES_ENABLED=false \
+        ANSIBLE_VAULT_PASSWORD_FILE="$REPO_ROOT/tests/lib/no_vault_pass.sh" \
         ansible-playbook -i localhost, -c local "$PB/$1" \
         --tags monitoring_config --skip-tags always \
         -e ansible_become=false -e os_family=debian -e "$3" \
