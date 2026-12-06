@@ -45,6 +45,7 @@ Sections `1.`–`13.` under *Confirmed drift and defects* are numbered findings 
 - [VPN](#vpn)
   - [Outbound — Mullvad (12 tunnels)](#outbound--mullvad-12-tunnels)
   - [Failover — and what happens when a group runs out](#failover--and-what-happens-when-a-group-runs-out)
+  - [Per-domain exit: Spain (since 2026-12-07)](#per-domain-exit-spain-since-2026-12-07)
   - [Replacing a Mullvad peer (runbook)](#replacing-a-mullvad-peer-runbook)
   - [Inbound — wg1_server (road warrior)](#inbound--wg1_server-road-warrior)
 - [DNS](#dns)
@@ -273,6 +274,41 @@ minutes, the fifth was ES3's F-root monitor, down 38 hours. A month of
 dpinger transitions put the spells that healed on their own at up to 7 hours and
 the faults that needed a hand at 38 hours or more; the reasoning is in
 `check_wg.sh`'s header.
+
+### Per-domain exit: Spain (since 2026-12-07)
+
+Some content is licensed to Spain only. AS.com's match clips are LaLiga's own player
+(`playerclips.laliga.com`), and its backend answers `403 GeoLicense` to a
+non-Spanish address. Those domains leave through `Mullvad_failover_es`; everything
+else stays on NL.
+
+```
+client ──DNS──▶ Unbound ──(sptengine.com, laliga.com)──▶ Dnsmasq 127.0.0.1:53053 ──▶ 10.64.0.1
+                                                          └─ adds every answer to alias ES_routed
+client ──TCP──▶ floating rule 127: HOME_VPN_NETS → ES_routed, gateway Mullvad_failover_es
+```
+
+- **The alias is filled by the DNS answers clients actually get.** A Dnsmasq
+  domain entry's *Firewall alias* field adds each resolved address to the alias
+  `ES_routed`, subdomains included. The alias is *External (advanced)*, and
+  entries expire after 86400 s. Firewall-side `Host(s)` aliases were rejected:
+  they resolve on their own timer, so a CDN can hand the client a different
+  address, and they take no wildcards.
+- **Adding a domain takes two GUI entries:** a Dnsmasq *Domains* entry (upstream
+  `10.64.0.1`, alias `ES_routed`) and an Unbound *Query Forwarding* entry to
+  `127.0.0.1:53053`.
+- **The rule is floating** (sequence 127, no interface), like hifipi's, so it
+  loads ahead of the NL rule. The ES tunnels' outbound NAT already covers
+  `HOME_VPN_NETS`.
+- **Side effect:** LaLiga sits on a shared CDN (`edgetcdn.io`). Other sites on
+  the same edge addresses also leave via Spain for up to a day.
+- **Limits:** encrypted DNS (DoH, iCloud Private Relay) bypasses Unbound, so the
+  alias never sees those lookups. If every ES tunnel is down, the group falls to
+  NL1 (tier 4) and the clips are geo-blocked again. Nothing else breaks.
+- **Verified 2026-12-07:** the `/uris` call returned 200 without a proxy, and the
+  clip played in the browser; general traffic still exited at `nl-ams-wg-301`.
+  How each domain was found is in this section's commit message.
+- **To undo:** disable rule 127.
 
 ### Replacing a Mullvad peer (runbook)
 
