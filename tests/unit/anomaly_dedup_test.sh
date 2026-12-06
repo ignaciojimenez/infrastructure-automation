@@ -184,6 +184,33 @@ else
     pass "a clean sweep leaves the snapshot alone"
 fi
 
+# ------------------------------------------------------------------
+# 6. The same finding back after a clean sweep is a new occurrence, not an
+#    unchanged one (PER-216). The snapshot still holds its text, so a pure
+#    content comparison called it "unchanged" and Tier 2 never looked again.
+#    Paired with 2: a finding that never cleared must still stay quiet.
+# ------------------------------------------------------------------
+echo diskfull > "$STUB_DIR/cobra"
+sweep
+touch -t 202001010000 "$ANOMALY"
+sweep
+rm -f "$STUB_DIR/cobra"
+sweep
+echo diskfull > "$STUB_DIR/cobra"
+sweep
+if [ "$ANOMALY" -nt "$MARKER" ] && grep -q 'cobra: disk usage 99%' "$ANOMALY"; then
+    pass "a finding back after a clean sweep advances the snapshot (Tier 2 looks again)"
+else
+    fail "a recurrence after a clean sweep read as unchanged — Tier 2 never re-investigates it"
+fi
+touch -t 202001010000 "$ANOMALY"
+sweep
+if [ "$ANOMALY" -nt "$MARKER" ]; then
+    fail "the recurrence's second sweep advanced the snapshot again — the dedup no longer holds"
+else
+    pass "and its next identical sweep is quiet again"
+fi
+
 printf '\n'
 if [ "$failures" -eq 0 ]; then
     printf 'PASS\n'
