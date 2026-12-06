@@ -24,7 +24,7 @@ maintenance_window_active() {
   [ "$(date +%s)" -le "$deadline" ]
 }
 
-if systemctl is-active --quiet plexmediaserver; then
+if systemctl is-active --quiet plex; then
   echo "✅ Plex Media Server is running"
   exit 0
 fi
@@ -42,9 +42,9 @@ if maintenance_window_active; then
 fi
 
 echo "❌ Plex Media Server is not running - attempting restart"
-sudo systemctl restart plexmediaserver
+sudo systemctl restart plex
 sleep 10
-if systemctl is-active --quiet plexmediaserver; then
+if systemctl is-active --quiet plex; then
   echo "✅ Plex Media Server was successfully restarted"
   exit 0
 else
