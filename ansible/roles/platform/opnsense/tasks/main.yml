@@ -209,8 +209,47 @@
     - logging_token is defined and logging_token != ''
   tags: [opnsense, monitoring]
 
+# The DNS failover switches Unbound through the OPNsense API as an API-only
+# user holding just "Services: Unbound" (docs/DNS_FAILOVER.md). The key
+# pair is a file, not a cron argument: the script feeds it to curl on stdin, so
+# the secret never reaches argv or the crontab. Without the vault pair the
+# script still runs, and its hourly self-test pages "NOT ARMED", which is the
+# truth until the credential exists.
+- name: Ensure the DNS failover credential directory exists
+  ansible.builtin.file:
+    path: "/home/{{ infrastructure_user }}/.config"
+    state: directory
+    owner: "{{ infrastructure_user }}"
+    group: wheel
+    mode: '0700'
+  become: true
+  when:
+    - vault_opnsense_failover_api_key is defined and vault_opnsense_failover_api_key != ''
+    - vault_opnsense_failover_api_secret is defined and vault_opnsense_failover_api_secret != ''
+  tags: [opnsense, monitoring]
+
+- name: Deploy the DNS failover API credential
+  ansible.builtin.copy:
+    content: |
+      # OPNsense API credential for monitor_dns_failover.sh. Managed by Ansible.
+      # Privilege: Services: Unbound only. See docs/DNS_FAILOVER.md.
+      key={{ vault_opnsense_failover_api_key }}
+      secret={{ vault_opnsense_failover_api_secret }}
+    dest: "/home/{{ infrastructure_user }}/.config/opnsense_failover_api.creds"
+    owner: "{{ infrastructure_user }}"
+    group: wheel
+    mode: '0600'
+  become: true
+  no_log: true
+  when:
+    - vault_opnsense_failover_api_key is defined and vault_opnsense_failover_api_key != ''
+    - vault_opnsense_failover_api_secret is defined and vault_opnsense_failover_api_secret != ''
+  tags: [opnsense, monitoring]
+
 # DNS failover runs directly (not via enhanced_monitoring_wrapper) because it's
-# a state machine with its own Slack alerting and local logging fallback.
+# a state machine with its own Slack alerting: every failure path pages, and an
+# unexpected exit pages from its EXIT trap. Cron output on the firewall reaches
+# nobody, because there is no sendmail.
 # Token order is REVERSED from wrapper pattern: alert_token first, logging_token second.
 - name: Configure DNS failover monitoring cron job
   ansible.builtin.cron:
