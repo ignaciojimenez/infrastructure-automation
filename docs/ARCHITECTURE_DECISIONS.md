@@ -288,6 +288,14 @@ set — see `docs/BACKUP_AND_RECOVERY.md`.
 
 ## DNS Architecture (Updated November 2025)
 
+- **Geo-locked domains exit via Spain, selected by DNS (2026-12-07).** A Dnsmasq
+  domain entry fills the alias `ES_routed` from the answers clients receive; a
+  floating rule routes that alias to `Mullvad_failover_es`. Chosen over a
+  `Host(s)` FQDN alias (the firewall resolves it separately, so CDN answers
+  differ; no wildcards) and over per-device proxies (TV apps ignore them).
+  Scope is LaLiga (`sptengine.com`, `laliga.com`) only, the one domain set
+  proven to need it. See [NETWORK.md](NETWORK.md#per-domain-exit-spain-since-2026-12-07).
+
 - **A Mullvad gateway warns after 12 hours down; only a group that carries
   traffic pages at once (2026-11-25).** The standby exits are kept ready to
   switch to, so every gateway is watched, but a spell of minutes is not news:
