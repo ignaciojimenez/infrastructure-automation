@@ -51,6 +51,22 @@ SSH.
 | Root filesystem usage | `GET /api/diagnostics/system/system_disk` | `page-system-login-logout` — *Lobby: Dashboard* |
 | Default route present | `GET /api/diagnostics/interface/get_routes` | `page-diagnostics-routingtables` — *Diagnostics: Routing tables* |
 | 🔴 Its own monitoring still runs — **NOT LIVE, see below** | `POST /api/diagnostics/log/core/system` | `page-diagnostics-logs-system` — *Diagnostics: Logs: System* |
+| Which relays the Mullvad peers use (relay signal, not the sweep) | `GET /api/wireguard/service/show` | `page-wireguard-diagnostics` — *VPN: WireGuard: Status* (added 2026-12-06) |
+
+⚠️ ***VPN: WireGuard: Status* is not read-only.** OPNsense grants by URL pattern,
+not by method, and this one is `api/wireguard/service/*`: besides `show` it
+allows `start`, `stop`, `restart` and `reconfigure` of WireGuard, so this key
+can take the Mullvad exits down (not tested; read from `Wireguard/ACL/ACL.xml`
+and `ServiceController.php`, 26.7.9). It cannot read keys: `show` omits private
+and preshared keys by design (`wg_show.py`). Accepted 2026-12-06 because the
+key file on agent-lxc is root-owned, readable by `choco`'s scripts and not by
+the `investigator` account the model runs as, and the worst case is an outage
+undone from the GUI.
+
+⚠️ **The live account holds more than this page lists.** Read from config.xml
+on 2026-12-06, `sweep_api` has 22 privileges, among them *Packet Capture*,
+firewall logs, *Show States*, *Netflow*, *Ping*, *Traceroute* and *Test Port*.
+When and why they were added is not recorded; they are not reviewed here.
 
 Those mappings are read out of OPNsense's own ACL definitions, not inferred:
 `src/opnsense/mvc/app/models/OPNsense/Core/ACL/ACL.xml` and

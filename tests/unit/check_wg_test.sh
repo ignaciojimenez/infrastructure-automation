@@ -14,8 +14,8 @@
 # five tiers as item..item5, one MVC filter rule per group with only NL's
 # enabled) with no keys and no WAN addressing. Each case plants a real incident:
 # ES3 dead for three days, US3's monitor not answering while the tunnel
-# handshakes, UK3 down 40 minutes and back, and the NL group running out of
-# members. A case "held" for N seconds runs once N seconds ago and once now.
+# handshakes, UK3 down 40 minutes and back, the NL group running out of
+# members, and ES1/ES2 left without routes by a GUI peer change. A case "held" for N seconds runs once N seconds ago and once now.
 
 set -u
 
@@ -65,7 +65,23 @@ esac
 echo "Error: error sending query: Could not send or receive, because of network error"
 exit 1
 EOF
-chmod +x "$WORK/bin/pluginctl" "$WORK/bin/wg" "$WORK/bin/drill"
+# route answers "route -n get <ip>" from $WORK/routes ("<ip> <interface>"); an
+# address not listed has no route, worded as route(8) words it. configctl logs
+# every call and, when $WORK/configctl_fixes exists, puts the good routes back,
+# as rc.routing_configure did on the firewall on 2026-12-06.
+cat > "$WORK/bin/route" <<EOF
+#!/bin/sh
+if=\$(awk -v a="\$3" '\$1 == a {print \$2}' "$WORK/routes")
+[ -n "\$if" ] || { echo "route: route has not been found"; exit 1; }
+printf '   route to: %s\ndestination: %s\n  interface: %s\n      flags: <UP,HOST,DONE,STATIC>\n' "\$3" "\$3" "\$if"
+EOF
+cat > "$WORK/bin/configctl" <<EOF
+#!/bin/sh
+echo "\$*" >> "$WORK/configctl.log"
+[ -e "$WORK/configctl_fixes" ] && cp "$WORK/routes.good" "$WORK/routes"
+echo OK
+EOF
+chmod +x "$WORK/bin/pluginctl" "$WORK/bin/wg" "$WORK/bin/drill" "$WORK/bin/route" "$WORK/bin/configctl"
 : > "$WORK/dns"
 
 # name:optN:wgN:monitor:gateway address (as on the firewall, 2026-11-29)
@@ -73,6 +89,24 @@ GWS="NL1:opt8:wg0:198.41.0.4:10.64.0.1 NL2:opt9:wg2:199.9.14.201:10.64.0.2 NL3:o
 ES1:opt10:wg4:199.7.91.13:10.64.0.4 ES2:opt11:wg5:192.203.230.10:10.64.0.5 ES3:opt12:wg6:192.5.5.241:10.64.0.6
 US1:opt13:wg7:199.7.83.42:10.64.0.7 US2:opt14:wg8:202.12.27.33:10.64.0.8 US3:opt15:wg9:198.97.190.53:10.64.0.9
 UK1:opt16:wg10:192.36.148.17:10.64.0.10 UK2:opt17:wg11:192.58.128.30:10.64.0.11 UK3:opt18:wg12:193.0.14.129:10.64.0.12"
+
+# Every gateway address and monitor routed through its own tunnel, as after
+# boot. routes <ip=interface>... overrides some; "<ip>=" removes one.
+: > "$WORK/routes.good"
+for g in $GWS; do IFS=: read -r n o d m a <<E
+$g
+E
+    printf '%s %s\n%s %s\n' "$a" "$d" "$m" "$d" >> "$WORK/routes.good"
+done
+routes() {
+    cp "$WORK/routes.good" "$WORK/routes"
+    for o in "$@"; do
+        grep -v "^${o%%=*} " "$WORK/routes" > "$WORK/r"; mv "$WORK/r" "$WORK/routes"
+        [ -n "${o#*=}" ] && echo "${o%%=*} ${o#*=}" >> "$WORK/routes"
+    done
+    : > "$WORK/configctl.log"
+}
+routes
 
 # config <nl_group_trigger> [group with an enabled rule ... | none]
 # Without groups, only Mullvad_failover_nl's rule is enabled, as on the firewall.
@@ -299,6 +333,36 @@ status; printf '<opnsense/>' > "$WORK/config.xml"
 run
 expect_rc 2 "a config with no WireGuard gateways is critical"
 config downlosslatency
+
+# ── I. ES1/ES2, 2026-12-06: a GUI peer change left them without routes ───────
+# Both tunnels handshook; their addresses and monitors left by the WAN, so the
+# monitors read 100 % loss and the DNS query, also out the WAN, blamed the relay.
+config downlosslatency; handshakes
+routes 199.7.91.13=vlan0.300 192.203.230.10=vlan0.300 10.64.0.4= 10.64.0.5=
+status ES1=down ES2=down; touch "$WORK/configctl_fixes"; : > "$WORK/drill.log"
+printf '{"WG_MULLVAD_GW_ES1": %s, "WG_MULLVAD_GW_ES2": %s}' $((NOW - 43200)) $((NOW - 43200)) > "$STATEF"
+run
+expect_rc 0 "missing routes put back by re-applying routing: no warning"
+expect_out "ACTIONS TAKEN: re-applied routing (configctl interface routes configure)" "says what it did, in the words the wrapper posts"
+expect_out "WG_MULLVAD_GW_ES1: address 10.64.0.4 leaves by no route, not wg4, monitor 199.7.91.13 leaves by vlan0.300, not wg4" "names each route that was wrong and where it went"
+expect_out "WG_MULLVAD_GW_ES2 (12 h 0 min, routes re-applied this run)" "a gateway down 12 h is not judged in the run that fixed its routes"
+if [ "$(grep -c 'interface routes configure' "$WORK/configctl.log")" -eq 1 ]; then pass "routing re-applied once, not once per gateway"; else fail "configctl calls: $(cat "$WORK/configctl.log")"; fi
+if [ -s "$WORK/drill.log" ]; then fail "a fixed gateway was probed out the WAN: $(cat "$WORK/drill.log")"; else pass "no DNS verdict on a tunnel whose routes were just fixed"; fi
+status; : > "$WORK/configctl.log"; run
+expect_rc 0 "next run, dpinger up again"
+expect_not "ACTIONS TAKEN" "routes in place: nothing to do"
+if [ -s "$WORK/configctl.log" ]; then fail "re-applied routing with nothing wrong: $(cat "$WORK/configctl.log")"; else pass "routing is not re-applied when every route is in place"; fi
+
+routes 199.7.91.13=vlan0.300; rm -f "$WORK/configctl_fixes"; status; fresh
+expect_rc 1 "a route that re-applying does not fix warns at once"
+expect_out "❌ WARNING: WG_MULLVAD_GW_ES1: monitor 199.7.91.13 leaves by vlan0.300, not wg4, still after re-applying routing (configctl said: OK)" "names the route and what configctl said"
+expect_not "ACTIONS TAKEN" "and claims no fix"
+
+routes; rm -f "$STATEF"
+OUT=$(PATH="$WORK/bin:$PATH" CHECK_WG_CONFIG="$WORK/config.xml" CHECK_WG_NOW="$NOW" CHECK_WG_STATE="$STATEF" \
+      CHECK_WG_ROUTE="$WORK/no-such-route" "$SH" "$SCRIPT" 2>&1); RC=$?
+expect_rc 1 "route(8) that cannot run warns"
+expect_out "cannot run route(8)" "rather than passing unchecked"
 
 # ── H. The wrapper's signature does not move with handshake ages ─────────────
 mask() { printf '%s\n' "$1" | grep -F '❌' | sed 's/[0-9][0-9]*/#/g'; }

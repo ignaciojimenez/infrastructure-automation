@@ -12,6 +12,8 @@
 #                 tunnel (below) — an answer means the monitor, none the relay.
 #   WARNING  (1): no enabled rule routes to any gateway group, or the check
 #                 cannot record when gateways went down.
+#   WARNING  (1): a gateway's own address or its monitor is not routed through
+#                 its tunnel, and re-applying routing did not fix it (below).
 #   OK       (0): otherwise. A gateway down for less than 12 hours is listed,
 #                 not warned.
 #   CRITICAL (2): the gateway status or the config cannot be read — a check that
@@ -61,6 +63,27 @@
 # so it runs only for a warned gateway with a fresh handshake: a stale one is
 # already proof, and a gateway not yet warned does not need the cost.
 #
+# ── Why it re-applies routing (2026-12-06) ───────────────────────────────────
+# Changing a peer in the GUI drops the tunnel's routes and nothing puts them
+# back. With "Disable routes" set, as on every Mullvad instance, OPNsense
+# reloads the peer in place (wg syncconf, then re-adds the tunnel address) and
+# never re-runs routing. Afterwards wgN has no route to its gateway address
+# (10.64.0.N) or its monitor, so the monitor's pings leave by the WAN default
+# route and dpinger reads 100 % loss on a tunnel that handshakes. It happened
+# to NL1 on 2026-09-14 and to ES1/ES2 on 2026-12-06; the second time the
+# root servers were taken for dead, and the DNS query below, also leaving by
+# the WAN, blamed the relay. The routes are only ever missing, never wrong in
+# the saved config, so the fix is OPNsense's own "re-apply routing" action
+# (`configctl interface routes configure`): it writes no config and is what
+# the routes would get at boot. It runs as the cron user.
+#
+# So every run asks the kernel which interface each gateway address and each
+# monitor leave by. Any that does not leave by its own wgN gets routing
+# re-applied once, and is asked again: fixed is an "ACTIONS TAKEN" line, which
+# the wrapper posts to #home-logging; still wrong warns at once, since nothing
+# else will fix it. A gateway fixed this run is not judged on its down timer
+# until the next run: dpinger needs a minute of pings through the tunnel.
+#
 # The group alarm stays immediate but says less than it did. It used to say the
 # traffic "leaves via the WAN gateway, unencrypted". OPNsense 26.7.9's source
 # says otherwise: GatewayGroups::getActiveGroups falls back to the first tier's
@@ -76,17 +99,18 @@
 # Reads /conf/config.xml (group wheel can) for gateway names, interfaces, group
 # members, gateway addresses and which groups enabled filter rules route to
 # only: the file also holds private keys, so nothing else is read. No sudo:
-# pluginctl, wg and drill all work for the cron user. When each gateway went down is kept in a JSON file
+# pluginctl, wg, drill, route and configctl all work for the cron user. When each gateway went down is kept in a JSON file
 # under ~/.log, beside the wrapper's own state.
 
 set -u
-PATH="$PATH:/usr/local/sbin:/usr/local/bin"
+PATH="$PATH:/sbin:/usr/local/sbin:/usr/local/bin"
 
 CONFIG="${CHECK_WG_CONFIG:-/conf/config.xml}"
 NOW="${CHECK_WG_NOW:-$(date +%s)}"
 STATE="${CHECK_WG_STATE:-${HOME:-/nonexistent}/.log/check_wg_down.json}"
 DNS_TIMEOUT="${CHECK_WG_DNS_TIMEOUT:-25}"  # a dead tunnel makes drill give up after ~15 s
 DRILL="${CHECK_WG_DRILL:-drill}"
+ROUTE="${CHECK_WG_ROUTE:-route}"
 
 work=$(mktemp -d) || { echo "CRITICAL: cannot create a temporary directory"; exit 2; }
 trap 'rm -rf "$work"' EXIT
@@ -99,12 +123,12 @@ fi
 # then reads as never handshaken.
 wg show all latest-handshakes > "$work/hs" 2> /dev/null || : > "$work/hs"
 
-python3 - "$work/status.json" "$CONFIG" "$work/hs" "$NOW" "$STATE" "$DNS_TIMEOUT" "$DRILL" <<'PY'
+python3 - "$work/status.json" "$CONFIG" "$work/hs" "$NOW" "$STATE" "$DNS_TIMEOUT" "$DRILL" "$ROUTE" <<'PY'
 import json, os, re, subprocess, sys
 import xml.etree.ElementTree as ET
 
-status_file, config_file, hs_file, now, state_file, dns_timeout, drill = (
-    sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5], float(sys.argv[6]), sys.argv[7])
+status_file, config_file, hs_file, now, state_file, dns_timeout, drill, route = (
+    sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5], float(sys.argv[6]), sys.argv[7], sys.argv[8])
 FRESH = 180  # WireGuard re-handshakes every two minutes on a live tunnel
 WARN_AFTER = 12 * 3600  # see the header: real faults lasted 38 h, blips up to 7 h
 
@@ -147,6 +171,56 @@ in_use = {r.findtext("gateway") for r in ([] if rules is None else rules.findall
 def state(name):
     return (status.get(name) or {}).get("status", "missing")
 
+lines, worst, judged = [], 0, []
+
+def leaves_by(ip):
+    """The interface the kernel sends ip out of; "" for no route, None if route(8) cannot run."""
+    try:
+        p = subprocess.run([route, "-n", "get", ip], stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, universal_newlines=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    m = re.search(r"^\s*interface:\s*(\S+)", p.stdout, re.M)
+    return m.group(1) if m else ""
+
+def misrouted():
+    """{gateway: [what leaves by the wrong interface]}, or None if route(8) cannot run."""
+    bad = {}
+    for name, (dev, monitor, addr) in sorted(gateways.items()):
+        for what, ip in (("address", addr), ("monitor", monitor)):
+            if not re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", ip):
+                continue
+            via = leaves_by(ip)
+            if via is None:
+                return None
+            if via != dev:
+                bad.setdefault(name, []).append(f"{what} {ip} leaves by {via or 'no route'}, not {dev}")
+    return bad
+
+just_fixed = set()
+bad = misrouted()
+if bad is None:
+    worst = 1
+    lines.append("❌ WARNING: cannot run route(8), so whether each tunnel's routes are in place is unknown")
+elif bad:
+    try:
+        p = subprocess.run(["configctl", "interface", "routes", "configure"], stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, universal_newlines=True, timeout=120)
+        ran = " ".join(p.stdout.split()) or f"exit {p.returncode}, no output"
+    except (OSError, subprocess.TimeoutExpired) as e:
+        ran = f"could not run: {e}"
+    after = misrouted()
+    after = bad if after is None else after
+    just_fixed = set(bad) - set(after)
+    if just_fixed:
+        print("ACTIONS TAKEN: re-applied routing (configctl interface routes configure) because "
+              + "; ".join(f"{n}: {', '.join(bad[n])}" for n in sorted(just_fixed))
+              + ". They leave by their tunnels again; dpinger needs a minute to see it.")
+    for n in sorted(after):
+        worst = 1
+        lines.append(f"❌ WARNING: {n}: {', '.join(after[n])}, still after re-applying routing "
+                     f"(configctl said: {ran}), so its monitor cannot see the tunnel")
+
 def dur(secs):
     return f"{secs // 3600} h {secs % 3600 // 60} min" if secs >= 3600 else f"{secs // 60} min"
 
@@ -178,8 +252,6 @@ def tunnel(dev, addr):
         return (f"tunnel {dev} handshakes ({age} s ago) but carries no traffic (Mullvad's resolver "
                 f"{addr} did not answer through it), so the relay is the fault")
     return f"tunnel {dev} still handshakes ({age} s ago), so the monitor is the likelier fault"
-
-lines, worst, judged = [], 0, []
 
 for g in root.iter("gateway_group"):
     name, trigger = g.findtext("name") or "?", g.findtext("trigger") or "down"
@@ -223,7 +295,9 @@ for name, (dev, monitor, addr) in sorted(gateways.items()):
     age = now - held[name]
     what = ("has no gateway status (not monitored by dpinger)" if st == "missing"
             else f"is down: monitor {monitor} not answering")
-    if age >= WARN_AFTER:
+    if name in just_fixed:
+        pending.append(f"{name} ({dur(age)}, routes re-applied this run)")
+    elif age >= WARN_AFTER:
         worst = max(worst, 1)
         lines.append(f"❌ WARNING: {name} {what}, for {dur(age)}; {tunnel(dev, addr)}")
     else:
