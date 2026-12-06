@@ -32,14 +32,32 @@ mkdir -p "$WORK/bin" "$WORK/home"
 # ── A tiny origin with the two entry points the run script calls ──────────
 git init --quiet --bare -b main "$WORK/origin.git"
 git clone --quiet "$WORK/origin.git" "$WORK/seed" 2>/dev/null
-mkdir -p "$WORK/seed/tests" "$WORK/seed/scripts"
-cat > "$WORK/seed/tests/run_unit_tests.sh" <<'EOF'
+mkdir -p "$WORK/seed/tests/unit" "$WORK/seed/scripts"
+# The REAL runner, so the reason is parsed from the summary line it prints.
+cp "$REPO_ROOT/tests/run_unit_tests.sh" "$WORK/seed/tests/run_unit_tests.sh"
+# smoke: records whether the Claude token leaked into the environment the
+# model's code runs in, and fails when the model broke check_x, with its
+# diagnostic on stderr as real suites print an Ansible error, credentials in it.
+cat > "$WORK/seed/tests/unit/smoke_test.sh" <<'EOF'
 #!/bin/sh
-# Fails when the model broke something, and records whether the Claude token
-# leaked into the environment the model's code runs in.
+ROOT=$(cd -- "$(dirname -- "$0")/../.." && pwd)
 echo "token=${CLAUDE_CODE_OAUTH_TOKEN:-absent}" >> "$STUB_LOG"
-grep -q BROKEN scripts/check_x.sh && { echo "FAILED: check_x"; exit 1; }
-echo "✅ 3/3 unit suites passed"
+grep -q BROKEN "$ROOT/scripts/check_x.sh" || exit 0
+echo "   ✗ check_x prints its threshold"
+echo "FAILED: check_x" >&2
+# Assembled at run time: no credential-shaped literal in a public file.
+printf 'post https://hooks.slack.com/services/%s/%s/%s %s-oat01-Ab_9-x %s_%s\n' \
+    T0ABC1234 B0DEF5678 AbCdEf123456xyz sk-ant ghp abcdefghijklmnopqrstuvwxyz0123 >&2
+exit 1
+EOF
+# mainbroken: fails on main and on every branch while UNIT_MAIN_BROKEN is set,
+# the way monitoring_config_single_writer failed on Linux for PER-220.
+cat > "$WORK/seed/tests/unit/mainbroken_test.sh" <<'EOF'
+#!/bin/sh
+[ -n "${UNIT_MAIN_BROKEN:-}" ] || exit 0
+echo "   ✗ site.yml failed"
+echo "vault_pass.sh: keychain item 'ansible-vault-master' not found." >&2
+exit 1
 EOF
 # CI's lint, at the path the harness runs: fails on a test that the linter
 # would flag, and records the token like the others.
@@ -139,6 +157,15 @@ case "$FAKE_CLAUDE" in
                mkdir -p ansible/inventory/group_vars; echo "check_x_grace: 900" > ansible/inventory/group_vars/homeassistant.yml
                echo "fix the threshold, and its grace in group_vars" > .builder/subject ;;
     breaks)    echo BROKEN >> scripts/check_x.sh; echo breaks > .builder/subject ;;
+    badtest)   printf '#!/bin/sh\necho "threshold=$((90 + 10))"\n' > scripts/check_x.sh
+               mkdir -p tests/unit; printf '#!/bin/sh\necho "   ✗ wrong"\nexit 1\n' > tests/unit/check_x_test.sh
+               echo "fix the threshold, with a test that fails" > .builder/subject ;;
+    manyfail)  mkdir -p tests/unit
+               for i in 1 2 3 4 5 6 7 8; do
+                   printf '#!/bin/sh\nexit 1\n' > "tests/unit/a_suite_name_long_enough_to_overflow_reason_$i""_test.sh"
+               done
+               echo "many failing tests" > .builder/subject ;;
+    runnerbroken) printf '#!/bin/sh\nexit 1\n' > tests/run_unit_tests.sh; echo "quiet runner" > .builder/subject ;;
     plexrole)  printf '#!/bin/sh\necho "threshold=$((90 + 10))"\n' > scripts/check_x.sh; addtest good
                mkdir -p ansible/roles/services/plex/defaults ansible/inventory/group_vars
                echo "plex_x: 1" > ansible/roles/services/plex/defaults/main.yml
@@ -482,8 +509,77 @@ if [ "$RC" -eq 0 ] && branch_files PER-878 | grep -qx 'ansible/inventory/group_v
 else
     fail "group_vars/<function>.yml: rc=$RC reason=$(cat "$JOB/reason" 2>/dev/null) err=$(cat "$WORK/err")"
 fi
-check_fail PER-955 breaks "unit tests failed" "unit tests that fail"
-if grep -q "FAILED: check_x" "$JOB/failure.md"; then pass "failure.md carries the test output for the next attempt"; else fail "failure.md: $(cat "$JOB/failure.md")"; fi
+check_fail PER-955 breaks "unit suites failed" "unit tests that fail"
+printf '\n── Unit failures: which suites, and whether main fails them too\n'
+
+# A suite the change broke: named, and its stderr reaches failure.md, redacted.
+if [ "$(cat "$JOB/reason")" = "unit suites failed: smoke" ]; then
+    pass "the reason names the failing suite, from the runner's summary line"
+else
+    fail "reason: $(cat "$JOB/reason")"
+fi
+if grep -q "FAILED: check_x" "$JOB/unit.log" && grep -q "^── smoke (last 30 lines)$" "$JOB/failure.md" &&
+   grep -q "^FAILED: check_x$" "$JOB/failure.md" && grep -q "^   ✗ check_x prints its threshold$" "$JOB/failure.md"; then
+    pass "a suite's stderr lands in unit.log, and failure.md shows that suite's tail"
+else
+    fail "unit.log / failure.md: $(cat "$JOB/failure.md")"
+fi
+if grep -q "post https://hooks.slack.com/services/\[REDACTED\] \[REDACTED\] \[REDACTED\]$" "$JOB/failure.md" &&
+   ! grep -qE 'T0ABC1234|B0DEF5678|AbCdEf123456xyz|oat01|ghp_' "$JOB/failure.md"; then
+    pass "a Slack webhook, a Claude token and a GitHub token are redacted before the public PR"
+else
+    fail "not redacted: $(grep post "$JOB/failure.md")"
+fi
+HB="$WORK/jobs/PER-955-handback"; mkdir -p "$HB"; echo fault > "$HB/kind"
+printf 'Handing back PER-955.\n\n- attempt 1: %s\n' "$(cat "$JOB/reason")" > "$HB/handback.md"
+rm -rf "$STUB_DIR"; mkdir -p "$STUB_DIR"
+HOME="$WORK/home" PATH="$WORK/bin:$PATH" "$SH" "$WORK/run.sh" handback PER-955 "$HB" > "$WORK/out" 2> "$WORK/err"
+if grep -q "^FAILED: check_x$" "$STUB_DIR/gh.body" && grep -q "\[REDACTED\]" "$STUB_DIR/gh.body" &&
+   ! grep -q "T0ABC1234" "$STUB_DIR/gh.body" &&
+   grep -q -- "--title \[hand-back\] fleet#955: no change passed the unit tests and the rig --body-file" "$STUB_DIR/gh.create"; then
+    pass "the hand-back PR carries the suite's tail, redacted, under the title the filer matches"
+else
+    fail "hand-back body: $(cat "$WORK/err") $(cat "$STUB_DIR/gh.create" 2>/dev/null)"
+fi
+
+# A correct change on a broken main: the suite fails on main too.
+UNIT_MAIN_BROKEN=1; export UNIT_MAIN_BROKEN
+check_fail PER-997 fix "fail on main too" "a correct change on a broken main still fails"
+if [ "$(cat "$JOB/reason")" = "unit suites fail on main too, so main is broken; fix main first: mainbroken" ] &&
+   grep -q "^── mainbroken, fails on main too (last 30 lines)$" "$JOB/failure.md" &&
+   grep -q "keychain item" "$JOB/failure.md"; then
+    pass "main's own failure is named as main's, not the change's"
+else
+    fail "main broken: $(cat "$JOB/reason") / $(cat "$JOB/failure.md")"
+fi
+if [ ! -e "$WORK/home/worktrees/PER-997.base" ]; then pass "the worktree of main is removed afterwards"; else fail "PER-997.base left behind"; fi
+# A broken change on a broken main: both, each in its place.
+check_fail PER-993 breaks "unit suites failed" "a broken change on a broken main"
+if [ "$(cat "$JOB/reason")" = "unit suites failed: smoke; also failing on main, so main is broken: mainbroken" ]; then
+    pass "the change's failure and main's are told apart in one line"
+else
+    fail "mixed: $(cat "$JOB/reason")"
+fi
+unset UNIT_MAIN_BROKEN
+
+# A test the attempt added does not exist on main: the change's failure.
+check_fail PER-994 badtest "unit suites failed: check_x" "a failing test the change added"
+if [ "$(cat "$JOB/reason")" = "unit suites failed: check_x" ]; then
+    pass "a suite main does not have is not blamed on main"
+else
+    fail "new suite: $(cat "$JOB/reason")"
+fi
+# Bounded: the poller keeps one line of 200 characters.
+check_fail PER-995 manyfail "unit suites failed" "many failing suites"
+r=$(cat "$JOB/reason")
+if [ "$(wc -l < "$JOB/reason" | tr -d ' ')" = 1 ] && [ "${#r}" -le 200 ] && [ "${#r}" -gt 150 ] &&
+   case "$r" in "unit suites failed: a_suite_name_long_enough_to_overflow_reason_1 "*" ...") true ;; *) false ;; esac; then
+    pass "a long list is cut to one line of at most 200 characters, at a word, marked '...'"
+else
+    fail "long reason (${#r}): $r"
+fi
+# A runner with no summary line: the old reason, the log's tail.
+check_fail PER-996 runnerbroken "^unit tests failed$" "a runner that prints no summary keeps the generic reason"
 check_fail PER-956 crash "model run failed" "the model run itself failing"
 RIG_FAIL=1; export RIG_FAIL
 check_fail PER-957 fix "rig_loop.sh failed" "a rig that does not converge to changed=0"

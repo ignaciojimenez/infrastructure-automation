@@ -344,6 +344,30 @@ the rig's inventory. The rule is three regular expressions in
 harness and by agent-lxc's Build check, which hands a plan back before an
 attempt is spent on such a path.
 
+**A unit failure names its suites, and says when main fails them too
+(2026-12-06).** Both attempts at PER-220 (PR #59) came back as just "unit
+tests failed". The cause was a suite main itself failed on Linux, and telling
+that apart from a bad fix took a human on the workbench. Now the reason names
+the failing suites from the runner's summary line. The harness also reruns
+each of them on a clean worktree of main:
+
+| outcome | reason |
+|---|---|
+| only the change fails them | `unit suites failed: a b` |
+| main fails them too | `unit suites fail on main too, so main is broken; fix main first: a b` |
+| both | `unit suites failed: a; also failing on main, so main is broken: b` |
+| no summary line (the runner broke) | `unit tests failed`, as before |
+
+A suite the attempt added is not on main, so its failure counts as the
+change's. The reason is one line of at most 200 characters, cut at a word and
+marked `...`. `failure.md` holds each failing suite's last 30 lines, stdout
+and stderr. It reaches the next attempt and the hand-back PR. Like every
+`failure.md`, it is redacted first: Slack webhook paths, `sk-ant-`, GitHub and
+`xox?-` tokens become `[REDACTED]`. The repo is public. Nothing else changed:
+the hand-back title, which the filer matches, still reads "no change passed
+the unit tests and the rig". An attempt that failed because main is broken
+still counts as one of the two.
+
 **Every PR asks Ignacio to review it (2026-11-29).** Until then no builder PR
 requested anyone, and the repo was not watched, so GitHub told nobody a PR
 existed: PR #45 sat 12 days. The harness now requests a review from

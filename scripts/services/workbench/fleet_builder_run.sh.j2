@@ -94,14 +94,26 @@ die() {
     exit 1
 }
 
+# redact — text on stdin with credential-shaped strings replaced. failure.md
+# reaches a PR body, and this repo is public; the detail is test, lint and rig
+# output, which can quote host config. Slack webhook paths (T…/B…/…), Claude
+# tokens (sk-ant-…), GitHub tokens (gh?_…, github_pat_…), Slack tokens (xox?-…).
+redact() {
+    sed -E -e 's#T[A-Z0-9]{6,}/B[A-Z0-9]{6,}/[A-Za-z0-9]+#[REDACTED]#g' \
+        -e 's#sk-ant-[A-Za-z0-9_-]+#[REDACTED]#g' \
+        -e 's#(gh[pousr]_|github_pat_)[A-Za-z0-9_]+#[REDACTED]#g' \
+        -e 's#xox[a-z]-[A-Za-z0-9-]+#[REDACTED]#g'
+}
+
 # fail <exit code> <one-line reason> [detail file] — ends the attempt.
 fail() {
-    printf '%s\n' "$2" > "$JOB/reason"
+    printf '%s\n' "$2" | redact > "$JOB/reason"
     {
-        printf '%s\n\n' "$2"
+        cat "$JOB/reason"
+        printf '\n'
         if [ -n "${3:-}" ] && [ -r "$3" ]; then
             printf '```\n'
-            tail -c 12000 "$3"
+            tail -c 12000 "$3" | redact
             printf '\n```\n'
         fi
     } > "$JOB/failure.md"
@@ -377,8 +389,69 @@ forbidden=$(git diff --cached --name-only | forbidden_paths)
 #
 # Run with the Claude token stripped: this is code the model may have written.
 
-env -u CLAUDE_CODE_OAUTH_TOKEN sh tests/run_unit_tests.sh > "$JOB/unit.log" 2>&1 ||
-    fail 3 "unit tests failed" "$JOB/unit.log"
+# A detached worktree of main as it was, at $BASE: HEAD, because the attempt
+# is still uncommitted. Used to tell a broken main from a broken change, and
+# by a fault's test gate below. Nothing of the attempt is in it unless copied.
+BASE="$WT.base"
+base_worktree() {
+    git -C "$CLONE" worktree remove --force "$BASE" 2>/dev/null || rm -rf "$BASE"
+    git worktree add --quiet --detach "$BASE" HEAD
+}
+base_remove() { git worktree remove --force "$BASE" 2>/dev/null || rm -rf "$BASE"; }
+
+# unit_failed — the unit tests failed. The reason names the failing suites,
+# from the runner's summary line, and each is run again on main as it is: one
+# that fails there too means main is broken, and that is where the fix goes
+# first. On 2026-12-06 both attempts at PER-220 were handed back as just "unit
+# tests failed", for a suite main itself failed on Linux, and telling the two
+# apart took a human on the workbench. failure.md shows each failing suite's
+# last lines rather than the log's tail, which a long early failure can push
+# out. Without a summary line (the runner itself broke) the old reason stands.
+unit_failed() {
+    # Names are file names the model can choose: anything but [A-Za-z0-9_.-]
+    # becomes a separator, so no glob or path reaches the loop below.
+    suites=$(sed -n 's/.* unit suites FAILED://p' "$JOB/unit.log" | tail -1 |
+        tr -cs 'A-Za-z0-9_.-' ' ' | sed 's/^ *//; s/ *$//')
+    [ -n "$suites" ] || fail 3 "unit tests failed" "$JOB/unit.log"
+    here="" on_main="" checked=1
+    : > "$JOB/main_unit.log"
+    if base_worktree; then
+        # shellcheck disable=SC2086  # one word per suite, by construction
+        for s in $suites; do
+            t="tests/unit/${s}_test.sh"
+            if (cd "$BASE" && [ -f "$t" ] && ! env -u CLAUDE_CODE_OAUTH_TOKEN timeout 600 sh "$t") >> "$JOB/main_unit.log" 2>&1; then
+                on_main="$on_main${on_main:+ }$s"
+            else
+                here="$here${here:+ }$s"
+            fi
+        done
+        base_remove
+    else
+        checked=0 here=$suites
+    fi
+    # shellcheck disable=SC2086  # as above
+    for s in $suites; do
+        case " $on_main " in *" $s "*) where=", fails on main too" ;; *) where="" ;; esac
+        printf -- '── %s%s (last 30 lines)\n' "$s" "$where"
+        awk -v h="  ❌ $s" '$0 == h { f = 1; next } f && /^       / { print; next } f { exit }' "$JOB/unit.log" |
+            tail -n 30 | sed 's/^       //'
+        printf '\n'
+    done > "$JOB/unit_failed.txt"
+    grep ' unit suites FAILED:' "$JOB/unit.log" | tail -1 >> "$JOB/unit_failed.txt"
+    if [ -z "$here" ]; then
+        r="unit suites fail on main too, so main is broken; fix main first: $on_main"
+    elif [ -z "$on_main" ]; then
+        r="unit suites failed: $here"
+    else
+        r="unit suites failed: $here; also failing on main, so main is broken: $on_main"
+    fi
+    [ "$checked" = 1 ] || r="$r (could not check main)"
+    # One line, and short enough that the poller's cut at 200 never lands in it.
+    r=$(printf '%s\n' "$r" | awk '{ if (length($0) > 200) { $0 = substr($0, 1, 197); sub(/[ ][^ ]*$/, ""); $0 = $0 " ..." } print }')
+    fail 3 "$r" "$JOB/unit_failed.txt"
+}
+
+env -u CLAUDE_CODE_OAUTH_TOKEN sh tests/run_unit_tests.sh > "$JOB/unit.log" 2>&1 || unit_failed
 
 # ── A fault's new tests must fail on main ─────────────────────────────────
 #
@@ -398,9 +471,7 @@ if [ "$KIND" = fault ]; then
     git diff --cached --name-only --diff-filter=AMR -- 'tests/unit/*_test.sh' > "$JOB/new_tests"
     [ -s "$JOB/new_tests" ] ||
         fail 3 "no tests/unit/*_test.sh was added or changed; a fault fix needs a test that fails without it"
-    BASE="$WT.base"
-    git -C "$CLONE" worktree remove --force "$BASE" 2>/dev/null || rm -rf "$BASE"
-    git worktree add --quiet --detach "$BASE" HEAD || die "worktree add of main for the test gate failed"
+    base_worktree || die "worktree add of main for the test gate failed"
     git diff --cached --name-only --diff-filter=AMR -- tests/ | while IFS= read -r f; do
         mkdir -p "$BASE/$(dirname "$f")" && cp "$f" "$BASE/$f"
     done
@@ -419,7 +490,7 @@ if [ "$KIND" = fault ]; then
         fi
     done < "$JOB/new_tests"
     rm -f "$out"
-    git worktree remove --force "$BASE" 2>/dev/null || rm -rf "$BASE"
+    base_remove
     if [ -z "$asserted" ] && [ -n "$crashed" ]; then
         fail 3 "the new tests crashed on main without a failed assertion (✗):$crashed" "$JOB/main_tests.log"
     fi
