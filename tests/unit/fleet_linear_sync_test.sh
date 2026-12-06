@@ -446,6 +446,40 @@ else
 fi
 unset FAKE_GITHUB_PULLS
 
+printf '\n── A hand-back comment says why the builder handed back\n'
+
+# The titles fleet_builder_run.sh writes: the poller's reason for a plan that
+# failed the Build check, or its default after the attempts ran out.
+export FAKE_GITHUB_PULLS="$WORK/pulls.json"
+handback_line() {  # handback_line <title> — the filer's comment line for that hand-back
+    fresh_fault
+    printf '[%s]' "$(pr 51 "$BR" ignaciojimenez-builder o/r "[hand-back] fleet#${REF#*-}: $1")" > "$WORK/pulls.json"
+    sweep "$GONE" "$ALL" "$DISK"
+    run "$GONE"
+    comments_of 0 | grep "^\*\*Builder handed this back\*\*"
+}
+line=$(handback_line "the Tier 2 plan did not pass the Build check")
+case "$line" in
+    *"the Tier 2 plan did not pass the Build check"*"https://github.com/o/r/pull/51")
+        case "$line" in
+            *"unit tests"*) fail "a Build-check hand-back still claims the tests ran: $line" ;;
+            *) pass "a Build-check hand-back says the plan failed the Build check, not the tests" ;;
+        esac ;;
+    *) fail "Build-check hand-back: $line / $(cat "$WORK/out")" ;;
+esac
+line=$(handback_line "no change passed the unit tests and the rig")
+case "$line" in
+    *"no fix passed the unit tests and the rig"*"https://github.com/o/r/pull/51") pass "a tests-and-rig hand-back keeps its wording" ;;
+    *) fail "tests-and-rig hand-back: $line / $(cat "$WORK/out")" ;;
+esac
+line=$(handback_line "a reason this filer has never seen")
+case "$line" in
+    *"Build check"*|*"unit tests"*|'') fail "an unknown hand-back reason was guessed: $line / $(cat "$WORK/out")" ;;
+    *"https://github.com/o/r/pull/51") pass "an unknown reason: handed back, see the PR, nothing invented" ;;
+    *) fail "unknown hand-back: $line" ;;
+esac
+unset FAKE_GITHUB_PULLS
+
 printf '\n── Needs you: one needs/* label per issue, from facts\n'
 
 why_of() { sed -n 2p "$WORK/state/needs/$1" 2>/dev/null; }
