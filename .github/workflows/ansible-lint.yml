@@ -89,7 +89,7 @@ jobs:
     # disk_maintenance_window) that run the whole health check with no
     # systemctl, so each run sleeps through the default service re-checks:
     # 3 services x 3 x 12 s = 108 s, eleven runs. Measured on the laptop.
-    timeout-minutes: 45
+    timeout-minutes: 20
     steps:
       # Before checkout: without git, actions/checkout downloads a tarball with
       # no .git. Debian's archive only, so the 20-day package cooldown has

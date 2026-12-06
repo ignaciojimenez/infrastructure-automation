@@ -46,6 +46,8 @@ EOF
 
 export OS_TYPE=debian THRESHOLD_MEM=90 ARCSTATS_FILE="$WORK/arcstats"
 export NETWORK_PROBE_ATTEMPTS=1 NETWORK_PROBE_TIMEOUT=1 NETWORK_PROBE_RETRY_DELAY=0
+# No service assertions here: skip the 3 x 12 s recheck per default service.
+export SERVICE_RECHECK_DELAY=0
 export HEALTH_CHECK_CONF=/nonexistent MAINTENANCE_DIR="$WORK/no-windows"
 
 # meminfo <total_kb> <available_kb>
