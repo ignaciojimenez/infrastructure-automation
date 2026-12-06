@@ -223,7 +223,15 @@ tests/rig_loop.sh --deb12               # CT 198, the Pis' Debian 12
 tests/rig_loop.sh ansible/playbooks/services.yml
 tests/rig_loop.sh --keep                # leave it up to poke at
 tests/rig_loop.sh --deb12 --function media   # also deploy a function's role
+tests/rig_loop.sh --revert-check origin/main # main, this tree, main again
 ```
+
+`--revert-check <base>` asks what reverting this tree would leave on a host:
+it converges `<base>`, the tree, then `<base>` again on one fresh container,
+and prints the difference as `leave-behind:` lines. It requires the second
+`<base>` converge to pass, not the list to be empty
+([ROLLBACK.md](ROLLBACK.md#3-flagging-it-before-the-merge) § 3). Built
+2026-12-06, not yet proven live, and not run by the builder.
 
 Without `--function` the container is a `test` host, so no service role is
 deployed. `--function <f>` converges that function's role with its fleet

@@ -42,6 +42,26 @@ documentation error (see TEST_CONTAINER.md).
 | Not in CI | `.github/workflows/` runs lint and the unit suites (in a Debian 13 container), not the rig: it needs the Proxmox test containers |
 | ~~No `--create` in the sandbox~~ | ✅ **Done 2026-10-11.** `tests/sandbox.sh --create` recreates CT 199/198 from the workbench over the `rig_ct` grant, with no tap. A *bare* container is still a laptop job, by design. |
 
+### Goal 1a — Prove a revert returns a host to main
+
+**So that** the cost of undoing a change is known before it merges, not worked
+out under pressure after it breaks a host. A revert takes a task out of the
+playbook; it does not take its effect off the host, and converging main again
+never removes what main has stopped mentioning
+([ROLLBACK.md](ROLLBACK.md#what-a-revert-does-not-undo)).
+
+**Status: built 2026-12-06, not yet proven live.** `rig_loop.sh --revert-check
+<base>` converges `<base>`, then the change, then `<base>` again on one fresh
+container, and prints what the change left that the second converge did not
+remove. Unit-tested with stubs (`tests/unit/rig_revert_check_test.sh`); the live
+acceptance on CT 199 is `tests/revert_check_acceptance.sh`, still to run.
+
+| Missing | |
+|---|---|
+| A live run | `tests/revert_check_acceptance.sh` on the workbench: until it passes, nobody knows how much snapshot noise a real converge makes |
+| The builder runs it | not wired: no `## Roll back` section in the PR yet (ROLLBACK.md § 3, next increment) |
+| Mode, ownership, data | the snapshot hashes content only, under `/etc`, `/usr/local`, `/opt` and `scripts_dir`; see `tests/lib/rig_snapshot.sh` for every blind spot |
+
 ## Goal 2 — A quick throwaway host to try something on
 
 **So that** "I want to poke at this" never means poking at `dockassist`.
