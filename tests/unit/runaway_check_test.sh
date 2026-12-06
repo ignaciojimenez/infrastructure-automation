@@ -125,6 +125,29 @@ else
     fail "ps failure: $r_fail $r_empty $(cat "$WORK/out" "$WORK/out2")"
 fi
 
+printf '\n── ps output it cannot read fails loudly (PER-225)\n'
+# Captured on OPNsense 2026-12-06: `ps -axo pid=,time=,comm=` on FreeBSD prints
+# only pids under one header. The check read every process as idle for months.
+reset
+sample $T0                 ",time=,comm=" "       71448" "       74765"
+r_first=$RC
+sample $((T0 + STEP))      ",time=,comm=" "       71448" "       74765"
+if [ "$r_first" -eq 1 ] && [ "$RC" -eq 1 ] && head -1 "$WORK/out" | grep -q "^❌ runaway check: ps output unparseable.*,time=,comm="; then
+    pass "FreeBSD's header-only output: exit 1 on the first run and after, quoting the line"
+else
+    fail "unparseable ps: rc=$r_first/$RC $(cat "$WORK/out")"
+fi
+reset
+sample $T0                 "PID TIME COMMAND" "100 0:00.50 grep"
+sample $((T0 + STEP))      "PID TIME COMMAND" "100 10:00.50 grep"
+sample $((T0 + 2 * STEP))  "PID TIME COMMAND" "100 20:00.50 grep"
+sample $((T0 + 3 * STEP))  "PID TIME COMMAND" "100 30:00.50 grep"
+if [ "$RC" -eq 1 ] && grep -q "grep (pid 100) used 100%" "$WORK/out" && ! grep -q "unparseable" "$WORK/out"; then
+    pass "a stray header line is skipped; real rows still page"
+else
+    fail "header line: rc=$RC $(cat "$WORK/out")"
+fi
+
 printf '\n'
 if [ "$failures" -eq 0 ]; then
     printf '✅ runaway_check: all checks passed\n'

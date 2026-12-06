@@ -34,13 +34,16 @@ NOW=${RUNAWAY_NOW:-$(date +%s)}
 case "$(uname -s)" in
     FreeBSD)
         CONF_DIR=/usr/local/etc/monitoring
-        # FreeBSD has no `times`; `time` is accumulated CPU as [MM...]:SS.ss
-        PS_DEFAULT='ps -axo pid=,time=,comm='
+        # FreeBSD has no `times`; `time` is accumulated CPU as [MM...]:SS.ss.
+        # One -o per column: BSD ps takes everything after the first `=` as
+        # the header, so `-o pid=,time=,comm=` prints only pids under the
+        # header ",time=,comm=" (PER-225).
+        PS_DEFAULT='ps -ax -o pid= -o time= -o comm='
         ;;
     *)
         CONF_DIR=/etc/monitoring
         # `times` is accumulated CPU in whole seconds
-        PS_DEFAULT='ps -eo pid=,times=,comm='
+        PS_DEFAULT='ps -e -o pid= -o times= -o comm='
         ;;
 esac
 IGNORE_FILE=${RUNAWAY_IGNORE_FILE:-$CONF_DIR/runaway_ignore}
@@ -88,7 +91,14 @@ printf '%s\n' "$CURRENT" | awk -v now="$NOW" -v prev_ts="$prev_ts" \
         print now > out
         FS = " "
     }
+    # A row without pid, CPU time and name is skipped, and if no row parses
+    # the check fails: a ps it cannot read must page, not read as idle.
+    $1 !~ /^[0-9]+$/ || $2 !~ /^([0-9]+-)?([0-9]+:)*[0-9]+(\.[0-9]+)?$/ || NF < 3 {
+        if (bad == "") bad = $0
+        next
+    }
     {
+        parsed++
         pid = $1; cpu = cpusecs($2)
         comm = $3; for (i = 4; i <= NF; i++) comm = comm " " $i
         k = pid SUBSEP comm
@@ -104,7 +114,8 @@ printf '%s\n' "$CURRENT" | awk -v now="$NOW" -v prev_ts="$prev_ts" \
         printf "%s\t%s\t%s\t%s\n", pid, cpu, streak, comm > out
     }
     END {
-        if (dt == 0) print "✅ runaway check: first sample recorded; nothing to compare yet"
+        if (!parsed) printf "❌ runaway check: ps output unparseable, no row has pid, CPU time and name (first line: %s)\n", bad
+        else if (dt == 0) print "✅ runaway check: first sample recorded; nothing to compare yet"
         else if (top != "") printf "✅ runaway check: busiest process %s at %d%% of a core over %ds\n", top, top_pct, dt
         else printf "✅ runaway check: no process used CPU over the last %ds\n", dt
     }' > "$STATE.out.$$"
