@@ -80,7 +80,7 @@ the identifier, and link to where it went. Full rule in
 ## Deployment
 
 ```bash
-# Full deploy to a host
+# Full deploy to a Debian host (site.yml refuses opnsense; use deploy_monitoring.yml there)
 ansible-playbook ansible/playbooks/site.yml --limit hostname
 
 # Service-only update (e.g., after editing HA templates)

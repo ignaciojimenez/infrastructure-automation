@@ -1,0 +1,29 @@
+---
+# site.yml builds Debian hosts. It refuses anything else before it connects.
+#
+# OPNsense is an appliance: its configuration lives in config.xml and changes
+# through the GUI. Ansible's footprint there is the monitoring and backup layer,
+# which deploy_monitoring.yml installs (role platform/opnsense). site.yml's
+# phases were written for a host Ansible owns — packages, accounts, timezone,
+# files under /etc — and on the firewall that is the house's internet.
+#
+# Until PER-215 nothing said so. site.yml stopped on opnsense only because
+# baseline chgrp'd to a group FreeBSD does not have, and behind that failure
+# sat a FreeBSD phase that would have installed packages outside
+# opnsense-update, run tzsetup, written /etc/periodic.conf and created a user.
+# An accidental stop is not a control; this play is.
+#
+# No facts, no connection: `fail` runs on the controller and os_family comes
+# from inventory, so a refused host is never contacted.
+- name: Refuse hosts site.yml does not build
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Refuse non-Debian hosts before connecting
+      ansible.builtin.fail:
+        msg: >-
+          site.yml builds Debian hosts only; {{ inventory_hostname }} is
+          {{ os_family | default('undefined') }}. OPNsense is configured in its
+          GUI. Its monitoring and backup jobs deploy with:
+          ansible-playbook ansible/playbooks/deploy_monitoring.yml --limit {{ inventory_hostname }}
+      when: os_family | default('') != 'debian'
