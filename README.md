@@ -85,6 +85,7 @@ firewall rather than inferred.
 | **[BACKUP_AND_RECOVERY.md](docs/BACKUP_AND_RECOVERY.md)** | What is backed up, and how to rebuild each host — **including losing the laptop** |
 | **[AGENT_ACCESS.md](docs/AGENT_ACCESS.md)** | The read-only `read_agent` account: threat model, sudo scope, revocation |
 | **[AGENT_LXC.md](docs/AGENT_LXC.md)** | The fleet-observer container (CT 103) — operator reference |
+| **[ROLLBACK.md](docs/ROLLBACK.md)** | Undoing a merged factory change that broke a host — proposed design |
 | **[OPNSENSE_API.md](docs/OPNSENSE_API.md)** | Reading the firewall over its API instead of SSH |
 | **[AUDIO_AUTOMATION.md](docs/AUDIO_AUTOMATION.md)** | Source-driven amp power + IR input routing |
 | **[TESTING_GOALS.md](docs/TESTING_GOALS.md)** | What the test rig is *for* — read before test work |
