@@ -20,6 +20,8 @@ Jinja these templates actually use:
     ``default([])`` means and is itself worth being able to test.
   * ``{% raw %}…{% endraw %}`` — emitted verbatim, tags dropped. A template
     that ships Home Assistant Jinja to HA's own template API needs it.
+  * ``{# … #}`` — a Jinja comment, dropped. A lone ``{#``, as in shell's
+    ``${#var}``, is a leftover: real Jinja rejects it at deploy.
   * A ``{{ name }}`` not supplied as an argument falls back to
     ``ansible/inventory/group_vars/all/main.yml``, but only for a line of the
     form ``name: '<literal>'``: a single-quoted string with no Jinja in it. So
@@ -73,6 +75,11 @@ def main() -> int:
 
     src = re.sub(r"\{%\s*raw\s*%\}(.*?)\{%\s*endraw\s*%\}", stash, src, flags=re.S)
 
+    # A closed {# … #} is a Jinja comment and renders as nothing. An unclosed
+    # {# (shell's ${#var}) stays behind for the leftover check: real Jinja
+    # refuses that template, so the test must too.
+    src = re.sub(r"\{#.*?#\}", "", src, flags=re.S)
+
     def subst(text, ctx):
         def one(m):
             key = m.group(1).strip()
@@ -115,7 +122,7 @@ def main() -> int:
 
     src = subst(src, values)
 
-    leftover = re.search(r"\{\{|\{%", src)
+    leftover = re.search(r"\{\{|\{%|\{#", src)
     if leftover:
         line = src.count("\n", 0, leftover.start()) + 1
         sys.exit(

@@ -59,6 +59,7 @@ JOBS_DIR="{{ builder_jobs_dir }}"
 RUN_USER="{{ builder_run_user }}"
 RUN_HOME="{{ builder_run_home }}"
 RUN_SCRIPT="{{ builder_run_script }}"
+REPO_URL="{{ builder_repo_url }}"
 # How root becomes RUN_USER. Empty in the unit tests, which cannot setuid.
 RUN_AS="{{ builder_run_as }}"
 MAX_ATTEMPTS={{ builder_max_attempts }}
@@ -108,12 +109,30 @@ jq -c '.data.issues.nodes | sort_by(.createdAt) | .[]' "$WORK/resp" > "$WORK/iss
 #   attempt <n> <epoch> failed <reason>
 #   declined <epoch> <reason>
 #   gated <epoch> <reason>          the plan failed the Build check; no attempt
+#   held <epoch> <main sha> <why>   the attempt failed on unit suites that fail
+#                                   on main too: it is not counted, and the
+#                                   issue waits until main moves past <sha>
 #   final <epoch> <pr|handback> <url>
 
 state_of() { printf '%s/issues/%s' "$STATE_DIR" "$1"; }
-attempts_of() {
+starts_of() {
     _f=$(state_of "$1")
     if [ -f "$_f" ]; then grep -c '^attempt [0-9]* [0-9]* started' "$_f"; else echo 0; fi
+}
+# Attempts spent: started, less those main's own failure refunded (held).
+attempts_of() {
+    _f=$(state_of "$1")
+    _h=0
+    [ -f "$_f" ] && _h=$(grep -c '^held ' "$_f")
+    echo $(($(starts_of "$1") - _h))
+}
+# The main commit an issue is held on: only while "held" is its newest event.
+held_on() { tail -1 "$(state_of "$1")" 2>/dev/null | awk '$1 == "held" { print $3 }'; }
+# main's commit now, read anonymously from the public repo; empty if unknown.
+main_sha() {
+    GIT_TERMINAL_PROMPT=0 git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 \
+        ls-remote "$REPO_URL" refs/heads/main 2>/dev/null |
+        awk 'NR == 1 && $1 ~ /^[0-9a-f]+$/ && length($1) == 40 { print $1 }'
 }
 is_final() { grep -q '^final ' "$(state_of "$1")" 2>/dev/null; }
 is_declined() { grep -q '^declined ' "$(state_of "$1")" 2>/dev/null; }
@@ -220,7 +239,7 @@ plan_field() {
 
 # ── Pick one action ───────────────────────────────────────────────────────
 
-waiting_plan=0 waiting_spec=0 not_repo=0 at_cap=0 done_already=0
+waiting_plan=0 waiting_spec=0 not_repo=0 at_cap=0 done_already=0 held_main=0
 while read -r issue; do
     ref=$(printf '%s' "$issue" | jq -r '.identifier')
     case "$ref" in *[!A-Za-z0-9-]*|'') echo "WARN: skipping malformed identifier" >&2; continue ;; esac
@@ -279,12 +298,25 @@ while read -r issue; do
         fi
     fi
 
+    # Main failed this issue's unit suites last time: an attempt now would
+    # fail the same way, so it waits for main to move. Unknown main = wait.
+    held=$(held_on "$ref")
+    if [ -n "$held" ]; then
+        [ -n "${main_now+x}" ] || main_now=$(main_sha)
+        if [ -z "$main_now" ] || [ "$main_now" = "$held" ]; then
+            [ -n "$main_now" ] || echo "WARN: cannot read main's commit; $ref stays held" >&2
+            held_main=$((held_main + 1))
+            continue
+        fi
+    fi
+
     if [ "$(spent_today)" -ge "$DAILY_CAP" ]; then
         at_cap=$((at_cap + 1))
         continue
     fi
 
-    attempt=$((n + 1))
+    # Numbered by starts, so a refunded attempt keeps its job dir and line.
+    attempt=$(($(starts_of "$ref") + 1))
     job=$(new_job "$ref" "$attempt")
     printf '%s\n' "$kind" > "$job/kind"
     # The plan alone too: the run quotes it in the PR (empty for a task).
@@ -293,8 +325,8 @@ while read -r issue; do
         printf '# %s: %s\n\n' "$ref" "$(printf '%s' "$issue" | jq -r '.title')"
         printf '%s\n\n' "$description"
         [ -z "$plan" ] || printf '%s\n' "$plan"
-        prev="$JOBS_DIR/$ref-$n/failure.md"
-        if [ "$n" -gt 0 ] && [ -r "$prev" ]; then
+        prev="$JOBS_DIR/$ref-$((attempt - 1))/failure.md"
+        if [ "$attempt" -gt 1 ] && [ -r "$prev" ]; then
             printf '\n## Your previous attempt failed\n\n'
             head -c 20000 "$prev"
         fi
@@ -325,7 +357,18 @@ while read -r issue; do
         *)
             echo "attempt $attempt $NOW failed ${reason:-run exited $rc}" >> "$(state_of "$ref")"
             echo "$ref: attempt $attempt failed — ${reason:-run exited $rc}"
-            if [ "$attempt" -ge "$MAX_ATTEMPTS" ]; then
+            # Only main's fault, and the run says which main it tested: refund.
+            base=$(head -1 "$job/base" 2>/dev/null | tr -cd '0-9a-f')
+            case "$reason" in
+                'unit suites fail on main too'*)
+                    if printf '%s\n' "$base" | grep -Eq '^[0-9a-f]{40}$'; then
+                        echo "held $NOW $base main fails the same unit suites; attempt $attempt not counted" >> "$(state_of "$ref")"
+                        echo "$ref: not counted — main $base fails the same suites; held until main moves"
+                        exit 0
+                    fi
+                    ;;
+            esac
+            if [ "$(attempts_of "$ref")" -ge "$MAX_ATTEMPTS" ]; then
                 handback "$ref" "$kind"
             fi
             ;;
@@ -333,5 +376,5 @@ while read -r issue; do
     exit 0
 done < "$WORK/issues"
 
-echo "builder poll: nothing to do ($(wc -l < "$WORK/issues" | tr -d ' ') open; $done_already finished, $waiting_plan waiting for a plan, $not_repo with a plan that is not a repo change, $waiting_spec tasks with no description, $at_cap held by the daily cap of $DAILY_CAP)"
+echo "builder poll: nothing to do ($(wc -l < "$WORK/issues" | tr -d ' ') open; $done_already finished, $waiting_plan waiting for a plan, $not_repo with a plan that is not a repo change, $waiting_spec tasks with no description, $at_cap held by the daily cap of $DAILY_CAP, $held_main held until main moves)"
 exit 0
