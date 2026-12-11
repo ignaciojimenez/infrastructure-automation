@@ -361,7 +361,7 @@ while read -r issue; do
             base=$(head -1 "$job/base" 2>/dev/null | tr -cd '0-9a-f')
             case "$reason" in
                 'unit suites fail on main too'*)
-                    if [ "${#base}" -eq 40 ]; then
+                    if printf '%s\n' "$base" | grep -Eq '^[0-9a-f]{40}$'; then
                         echo "held $NOW $base main fails the same unit suites; attempt $attempt not counted" >> "$(state_of "$ref")"
                         echo "$ref: not counted — main $base fails the same suites; held until main moves"
                         exit 0
