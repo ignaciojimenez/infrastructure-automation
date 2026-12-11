@@ -33,6 +33,8 @@ PATH="$BIN:$PATH"
 export PATH
 
 export NETWORK_PROBE_ATTEMPTS=1 NETWORK_PROBE_TIMEOUT=1 NETWORK_PROBE_RETRY_DELAY=0
+# No service assertions here: skip the 3 x 12 s recheck per default service.
+export SERVICE_RECHECK_DELAY=0
 export OS_TYPE=debian
 export CRITICAL_SERVICES=""
 export HEALTH_CHECK_CONF=/nonexistent

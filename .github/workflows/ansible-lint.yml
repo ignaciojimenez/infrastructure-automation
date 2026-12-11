@@ -1,5 +1,5 @@
 ---
-name: Ansible Lint
+name: CI
 
 on:
   push:
@@ -71,23 +71,95 @@ jobs:
       - name: Lint (scripts/ci/lint.sh)
         run: sh scripts/ci/lint.sh
 
-      # Last step on purpose: everything above must have had its chance to fail.
-      #
-      # Why this exists at all — CI caught the shellcheck fault on all 22 pushes
-      # between 18 and 29 Aug and emailed every one, and those emails arrived.
-      # Nothing went undetected and nothing went unsent; the repo stayed broken
-      # for eleven days purely because email is not a channel that produces
-      # action here. #home-alerts is. See docs/TODO.md item 25.
-      #
-      # Gated to failures on a push to main, and nothing else. A red branch is
-      # the author's problem while they are already watching it; a red main is
-      # the thing that went unnoticed. Alerting on both would turn the one
-      # watched channel into a second #home-logging, which is the exact failure
-      # being fixed here.
+  # The unit suites, on Linux. Until this job they ran only on the laptop
+  # (macOS) and on the unattended builder (Debian 13), so nothing at push time
+  # could see a suite that passes on one and fails on the other. On 2026-12-05
+  # one did: it read ansible.cfg's macOS Keychain vault password, which aborts
+  # Ansible on Linux. It merged green, and for a day every builder attempt then
+  # failed "unit tests failed" and blamed its own fix (104c258).
+  #
+  # debian:trixie because that is the builder's OS. tests/run_unit_tests.sh
+  # calls each suite with `sh`, which is dash here and on the builder (bash on
+  # the laptop), and date, awk and ps are Debian's, not BSD's.
+  unit:
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    # A hung suite should fail, not hold a runner for the 6 h default. Most of
+    # the expected ~30 min is three suites (memory_arc, load_ and
+    # disk_maintenance_window) that run the whole health check with no
+    # systemctl, so each run sleeps through the default service re-checks:
+    # 3 services x 3 x 12 s = 108 s, eleven runs. Measured on the laptop.
+    timeout-minutes: 20
+    steps:
+      # Before checkout: without git, actions/checkout downloads a tarball with
+      # no .git. Debian's archive only, so the 20-day package cooldown has
+      # nothing to hold back. What each is for:
+      #   git curl jq python3   the suites themselves (fixture repos, fake
+      #                         servers, tests/lib/render_j2.py)
+      #   procps                ps, uptime and free, called by the health and
+      #                         runaway checks the suites run
+      #   hostname              the monitoring wrapper names the host in alerts
+      #   python3-venv, ca-certificates
+      #                         the Ansible install below
+      # Not ansible: trixie ships ansible-core 2.19, and the builder runs the
+      # same pip `ansible` the laptop does (workbench defaults explain why).
+      - name: Install the suites' tools (Debian packages)
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git hostname jq procps python3 python3-venv
+
+      # persist-credentials: false, for the reason given in the lint job.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # ansible-playbook, for the suites that run a role's tasks for real. The
+      # lint job's installer and cooldown, so both jobs run one Ansible.
+      - name: Install Ansible (20-day cooldown)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          sh scripts/ci/install_lint_tools.sh "$RUNNER_TEMP/lint-tools"
+          echo "$RUNNER_TEMP/lint-tools/current/bin" >> "$GITHUB_PATH"
+
+      # As an unprivileged account, the way the builder runs them: root reads a
+      # mode-000 file and writes anywhere, so a suite that forces "permission
+      # denied" means something else as root. HOME is set because the
+      # container's is root's, and Ansible writes under it. The token is not
+      # in this step's environment: the suites need none.
+      - name: Unit suites (tests/run_unit_tests.sh)
+        run: |
+          useradd --create-home tester
+          chown -R tester .
+          runuser -u tester -- env HOME=/home/tester PATH="$PATH" \
+            sh tests/run_unit_tests.sh
+
+  # Its own job, after both, so a red main is announced whichever job turned
+  # it red.
+  #
+  # Why this exists at all — CI caught the shellcheck fault on all 22 pushes
+  # between 18 and 29 Aug and emailed every one, and those emails arrived.
+  # Nothing went undetected and nothing went unsent; the repo stayed broken
+  # for eleven days purely because email is not a channel that produces
+  # action here. #home-alerts is. See docs/TODO.md item 25.
+  #
+  # Gated to failures on a push to main, and nothing else. A red branch is
+  # the author's problem while they are already watching it; a red main is
+  # the thing that went unnoticed. Alerting on both would turn the one
+  # watched channel into a second #home-logging, which is the exact failure
+  # being fixed here. At job level failure() is true when a job in `needs`
+  # failed; cancelled() is there for a job that ran past its timeout-minutes,
+  # which must not end main's run quietly.
+  alert:
+    needs: [lint, unit]
+    if: (failure() || cancelled()) && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
       # Quoted: an unquoted " #" opens a YAML comment, which silently truncated
       # this name to "Alert" and left the rest as a comment ansible-lint rejected.
       - name: "Alert #home-alerts when main goes red"
-        if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           SLACK_WEBHOOK: ${{ secrets.SLACK_ALERT_WEBHOOK }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

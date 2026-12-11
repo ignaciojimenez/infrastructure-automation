@@ -35,6 +35,8 @@ export PATH
 
 export OS_TYPE=debian THRESHOLD_CPU=80
 export NETWORK_PROBE_ATTEMPTS=1 NETWORK_PROBE_TIMEOUT=1 NETWORK_PROBE_RETRY_DELAY=0
+# No service assertions here: skip the 3 x 12 s recheck per default service.
+export SERVICE_RECHECK_DELAY=0
 export HEALTH_CHECK_CONF=/nonexistent MAINTENANCE_DIR="$MW"
 export LOADAVG_FILE="$WORK/loadavg"
 printf '6.83 2.52 0.93 1/100 1\n' > "$LOADAVG_FILE"
