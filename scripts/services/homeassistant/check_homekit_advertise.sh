@@ -101,18 +101,30 @@ up_interfaces() {
         | sed -n 's/^[0-9]*: \([^:@]*\)[@:].*state UP .*/\1/p'
 }
 
-# Global-scope addresses held on those interfaces. This is the truth set:
-# what the host can actually be reached at right now.
-routable_addresses() {
+# Addresses held on those interfaces, one per line as "<scope> <address>".
+# This is the truth set: what the host can actually be reached at right now.
+#
+# Global-scope addresses, plus IPv6 link-local (fe80::/10). avahi can resolve
+# a bridge to its AAAA record, which on dockassist is eth0's own fe80 address
+# (2026-12-09: paged as "does not hold" while eth0 was up and holding it).
+# Controllers on the segment reach that fine. IPv4 169.254/16 is NOT added:
+# it appears when DHCP has failed, which is the outage class this exists for.
+held_addresses() {
     for iface in $(up_interfaces); do
-        ip -o addr show dev "$iface" scope global 2>/dev/null | awk '
+        ip -o addr show dev "$iface" 2>/dev/null | awk '
             {
+                fam = ""; addr = ""; scope = ""
                 for (i = 1; i <= NF; i++) {
                     if ($i == "inet" || $i == "inet6") {
+                        fam = $i
                         split($(i + 1), a, "/")
-                        print a[1]
+                        addr = a[1]
                     }
+                    if ($i == "scope") scope = $(i + 1)
                 }
+                if (addr == "") next
+                if (scope == "global") print "global " addr
+                else if (fam == "inet6" && scope == "link" && tolower(addr) ~ /^fe[89ab]/) print "link " addr
             }'
     done
 }
@@ -169,8 +181,12 @@ evaluate() {
     BAD_DETAIL=''
     OK_DETAIL=''
 
-    ADDRESSES=$(routable_addresses)
+    _held=$(held_addresses)
+    # Only a global address lets us judge: a host down to link-local has no
+    # lease, and that must still hit the "cannot judge" fault below.
+    ADDRESSES=$(echo "$_held" | awk '$1 == "global" { print $2 }')
     [ -n "$ADDRESSES" ] || return 0
+    _link_local=$(echo "$_held" | awk '$1 == "link" { print $2 }')
 
     _ports=$(listening_ports)
 
@@ -185,7 +201,7 @@ evaluate() {
         echo "$_ports" | grep -qx "$_port" || continue
         OURS=$((OURS + 1))
 
-        if echo "$ADDRESSES" | grep -qx "$_addr"; then
+        if printf '%s\n%s\n' "$ADDRESSES" "$_link_local" | grep -qx "$_addr"; then
             OK_DETAIL="${OK_DETAIL}   ✅ $_name -> $_addr:$_port
 "
         else

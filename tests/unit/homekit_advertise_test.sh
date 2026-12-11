@@ -43,6 +43,9 @@ mkdir -p "$FIX" "$BIN"
 # Stubs. Each reads whichever fixture $FIX currently holds, so a case is set
 # up by writing fixtures and then running the script.
 # ------------------------------------------------------------------
+# `scope X` filters the per-device fixture the way real `ip` does, so a
+# fixture can hold both global and link-local lines and each caller sees only
+# what it would on a host.
 cat > "$BIN/ip" <<'STUB'
 #!/bin/sh
 case "$*" in
@@ -51,7 +54,12 @@ case "$*" in
         ;;
     *"addr show dev "*)
         dev=$(printf '%s' "$*" | sed -n 's/.*addr show dev \([^ ]*\).*/\1/p')
-        cat "$FIX/ip_addr_$dev" 2>/dev/null
+        scope=$(printf '%s' "$*" | sed -n 's/.* scope \([^ ]*\).*/\1/p')
+        if [ -n "$scope" ]; then
+            grep " scope $scope " "$FIX/ip_addr_$dev" 2>/dev/null
+        else
+            cat "$FIX/ip_addr_$dev" 2>/dev/null
+        fi
         ;;
 esac
 exit 0
@@ -320,6 +328,95 @@ case "$out" in
     *"checks over"*) pass "message states it survived the recheck window" ;;
     *) fail "no recheck window in message: $out" ;;
 esac
+
+# ==================================================================
+printf '\n9. a bridge resolved to eth0'"'"'s own IPv6 link-local address is ours\n'
+# ==================================================================
+# 2026-12-09 on dockassist: avahi resolved the IPv6 browse row to the bridge's
+# AAAA record, eth0's fe80 address, on all three samples. eth0 was up and
+# held it; the check only counted global scope and paged a misbinding.
+cat > "$FIX/ip_link" <<'EOF'
+1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue state UNKNOWN mode DEFAULT group default qlen 1000\    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00
+2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc mq state UP mode DEFAULT group default qlen 1000\    link/ether aa:bb:cc:00:00:01 brd ff:ff:ff:ff:ff:ff
+3: docker0: <NO-CARRIER,BROADCAST,MULTICAST,UP> mtu 1500 qdisc noqueue state DOWN mode DEFAULT group default\    link/ether 02:42:1a:2b:3c:4d brd ff:ff:ff:ff:ff:ff
+EOF
+cat > "$FIX/ip_addr_eth0" <<'EOF'
+2: eth0    inet 10.30.100.100/24 brd 10.30.100.255 scope global dynamic noprefixroute eth0\       valid_lft 7167sec preferred_lft 7167sec
+2: eth0    inet6 fe80::19fa:aea8:3ec:3d0d/64 scope link noprefixroute \       valid_lft forever preferred_lft forever
+EOF
+cat > "$FIX/ip_addr_docker0" <<'EOF'
+3: docker0    inet 172.17.0.1/16 brd 172.17.255.255 scope global docker0\       valid_lft forever preferred_lft forever
+3: docker0    inet6 fe80::42:1aff:fe2b:3c4d/64 scope link \       valid_lft forever preferred_lft forever
+EOF
+cat > "$FIX/avahi" <<'EOF'
+=;eth0;IPv6;HASS\032Bridge\032AAAAAA;_hap._tcp;local;hassbridge-hap.local;fe80::19fa:aea8:3ec:3d0d;21064;"sf=0" "md=HASS Bridge"
+=;eth0;IPv4;HASS\032Bridge\032AAAAAA;_hap._tcp;local;hassbridge-hap.local;10.30.100.100;21064;"sf=0" "md=HASS Bridge"
+EOF
+
+out=$(run_check); rc=$?
+if [ "$rc" -eq 0 ]; then
+    pass "exits 0 — eth0's fe80 address is held on an up interface"
+else
+    fail "FALSE POSITIVE: host's own link-local address called foreign: got $rc — $out"
+fi
+case "$out" in
+    *"does not hold"*) fail "link-local address reported as not held: $out" ;;
+    *)                 pass "no misbinding reported" ;;
+esac
+
+printf '\n9b. an fe80 address held only on a DOWN interface still pages\n'
+cat > "$FIX/avahi" <<'EOF'
+=;docker0;IPv6;HASS\032Bridge\032AAAAAA;_hap._tcp;local;hassbridge-hap.local;fe80::42:1aff:fe2b:3c4d;21064;"sf=0" "md=HASS Bridge"
+EOF
+out=$(run_check); rc=$?
+if [ "$rc" -eq 1 ]; then
+    pass "exits 1 — docker0 is operstate DOWN, its fe80 is not ours"
+else
+    fail "down interface laundered a link-local address: got $rc — $out"
+fi
+
+printf '\n9c. an fe80 address held on no interface still pages\n'
+cat > "$FIX/avahi" <<'EOF'
+=;eth0;IPv6;HASS\032Bridge\032AAAAAA;_hap._tcp;local;hassbridge-hap.local;fe80::dead:beef:1:2;21064;"sf=0" "md=HASS Bridge"
+EOF
+out=$(run_check); rc=$?
+if [ "$rc" -eq 1 ]; then
+    pass "exits 1 — unheld link-local address detected"
+else
+    fail "unheld link-local address accepted: got $rc — $out"
+fi
+
+printf '\n9d. IPv4 169.254/16 link-local is NOT ours, even on an up interface\n'
+# That address means DHCP failed — the outage class this check exists for.
+cat > "$FIX/ip_addr_eth0" <<'EOF'
+2: eth0    inet 10.30.100.100/24 brd 10.30.100.255 scope global dynamic noprefixroute eth0\       valid_lft 7167sec preferred_lft 7167sec
+2: eth0    inet 169.254.12.34/16 brd 169.254.255.255 scope link eth0:avahi\       valid_lft forever preferred_lft forever
+2: eth0    inet6 fe80::19fa:aea8:3ec:3d0d/64 scope link noprefixroute \       valid_lft forever preferred_lft forever
+EOF
+cat > "$FIX/avahi" <<'EOF'
+=;eth0;IPv4;HASS\032Bridge\032AAAAAA;_hap._tcp;local;hassbridge-hap.local;169.254.12.34;21064;"sf=0" "md=HASS Bridge"
+EOF
+out=$(run_check); rc=$?
+if [ "$rc" -eq 1 ]; then
+    pass "exits 1 — 169.254.x.x not in the truth set"
+else
+    fail "IPv4 link-local accepted as routable: got $rc — $out"
+fi
+
+printf '\n9e. a host down to link-local only still cannot be judged\n'
+# No lease, only the autoconfigured fe80: that is a fault, not a pass.
+cat > "$FIX/ip_addr_eth0" <<'EOF'
+2: eth0    inet6 fe80::19fa:aea8:3ec:3d0d/64 scope link noprefixroute \       valid_lft forever preferred_lft forever
+EOF
+cat > "$FIX/avahi" <<'EOF'
+=;eth0;IPv6;HASS\032Bridge\032AAAAAA;_hap._tcp;local;hassbridge-hap.local;fe80::19fa:aea8:3ec:3d0d;21064;"sf=0" "md=HASS Bridge"
+EOF
+out=$(run_check); rc=$?
+if [ "$rc" -eq 1 ]; then
+    pass "exits 1 — link-local alone does not count as reachable"
+else
+    fail "expected exit 1 with no global address, got $rc — $out"
+fi
 
 printf '\n'
 if [ "$failures" -eq 0 ]; then
