@@ -888,6 +888,54 @@ else
     fail "incident_key() differs between fleet_linear_sync.sh and investigate.sh"
 fi
 
+printf '\n── An alert fault whose fix merged clears on silence, not on the quiet window\n'
+
+# PER-220, 2026-12-11: the check's last alert was 22 h before the merge check,
+# inside the 26 h quiet window, so the key still read as current. The fix was
+# deployed and passing; the filer said it "did not clear" and set
+# needs/decision. A key only an alert names fails after a merge only if an
+# alert names it after the merge.
+rm -f "$FAKE_LINEAR_DB"; rm -rf "$WORK/state" "$AGENT_DIR/incidents" "$AGENT_DIR/handoff"
+mkdir -p "$WORK/state" "$AGENT_DIR/incidents" "$AGENT_DIR/handoff"
+AKEY=cobra.plex
+A0=$((T0 + 100 * HOUR))
+printf 'cobra: ALERT: Script Failed on cobra: Plex Media Server is not running\n' > "$AGENT_DIR/handoff/$AKEY"
+printf '%s %s -\n' "$A0" "$A0" > "$AGENT_DIR/incidents/$AKEY"
+echo '[]' > "$WORK/pulls.json"
+export FAKE_GITHUB_PULLS="$WORK/pulls.json"
+sweep "$A0" "$ALL"
+run "$A0"
+AREF=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["issues"][0]["identifier"])' "$FAKE_LINEAR_DB" 2>/dev/null)
+if [ "$RC" -eq 0 ] && [ "$(issues_total)" = 1 ] && grep -q "from alerts" "$WORK/out"; then
+    pass "an alert-only fault opens its issue"
+else
+    fail "alert issue: rc=$RC $(cat "$WORK/out")"
+fi
+AMERGED=$((A0 + 2 * HOUR))
+{
+    printf '['
+    pr 31 "builder/fleet-${AREF#*-}" ignaciojimenez-builder o/r "fix(fleet#${AREF#*-}): use the plexmediaserver unit" "$(iso "$AMERGED")"
+    printf ']'
+} > "$WORK/pulls.json"
+sweep $((AMERGED + 7 * HOUR)) "$ALL"
+run $((AMERGED + 7 * HOUR))
+if [ "$RC" -eq 0 ] && ! comments_of 0 | grep -q "did not clear" &&
+   [ "$(labels_of 0)" = "label-broken,label-fleet" ]; then
+    pass "merged 7 h ago, last alert before the merge: no 'did not clear', no needs/decision"
+else
+    fail "flagged a fix on an alert from before its merge: labels=$(labels_of 0) $(comments_of 0 | tail -1) / $(cat "$WORK/out")"
+fi
+printf '%s %s -\n' "$A0" $((AMERGED + 8 * HOUR)) > "$AGENT_DIR/incidents/$AKEY"
+sweep $((AMERGED + 9 * HOUR)) "$ALL"
+run $((AMERGED + 9 * HOUR))
+if [ "$RC" -eq 0 ] && comments_of 0 | grep -q "fix did not clear this finding.*pull/31 was merged 9h ago" &&
+   [ "$(labels_of 0)" = "label-broken,label-decision,label-fleet" ]; then
+    pass "an alert after the merge: 'did not clear' once, and needs/decision"
+else
+    fail "missed an alert after the merge: labels=$(labels_of 0) / $(cat "$WORK/out")"
+fi
+unset FAKE_GITHUB_PULLS
+
 printf '\n'
 if [ "$failures" -eq 0 ]; then
     printf '✅ fleet_linear_sync: all checks passed\n'
