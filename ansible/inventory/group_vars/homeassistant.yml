@@ -179,11 +179,14 @@ presence_ignore_persons:
 # pages, home or away. The bound is physical: a phone in use must be charged,
 # and the app reports on every charging transition.
 #
-# 20 was chosen on 2026-11-24, not measured. Over 2026-11-14..24 the
-# longest silence was 9.4 h for one phone and 30.5 h for the other (home, not
-# charged that day): 20 would have paged that once. Raising it costs detection
-# time — a phone frozen while its owner is out keeps them `home` this long.
-presence_stale_hours: 20
+# 36 since 2026-12-11; 20 was chosen on 2026-11-24, not measured. Over
+# 2026-11-14..24 the longest silence was 9.4 h for one phone and 30.5 h for the
+# other (home, not charged that day). 20 then paged one phone at rest twice:
+# 21 h on 2026-12-07 (home, 75%, not charging) and 20 h on 2026-12-08 (home,
+# "Charging" unchanged all day) (PER-229). 36 covers every silence seen. The
+# cost is detection time: a phone frozen while its owner is out keeps them
+# `home` this long.
+presence_stale_hours: 36
 
 # Each phone's last real report, carried across HA restarts (which re-stamp
 # every entity). `.log` (wrapper state), not `logs_dir` (`.logs`, cron output)
