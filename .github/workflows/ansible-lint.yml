@@ -99,6 +99,7 @@ jobs:
       #   procps                ps, uptime and free, called by the health and
       #                         runaway checks the suites run
       #   hostname              the monitoring wrapper names the host in alerts
+      #   openssh-client        ssh-keygen: authorized_keys_sync makes real keys
       #   python3-venv, ca-certificates
       #                         the Ansible install below
       # Not ansible: trixie ships ansible-core 2.19, and the builder runs the
@@ -107,7 +108,8 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            ca-certificates curl git hostname jq procps python3 python3-venv
+            ca-certificates curl git hostname jq openssh-client procps python3 \
+            python3-venv
 
       # persist-credentials: false, for the reason given in the lint job.
       - uses: actions/checkout@v7
