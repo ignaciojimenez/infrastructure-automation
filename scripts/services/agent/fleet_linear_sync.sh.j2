@@ -111,6 +111,21 @@ is_number() {
     case "${1:-}" in ''|*[!0-9]*) return 1 ;; esac
 }
 
+# fails_since <key> <epoch> — the fault still fails after <epoch>. A sweep
+# finding is the sweep's view now, so it does. An alert key is "current" for the
+# whole quiet window after its last alert, and that window outlasts the merge
+# grace: so it counts only when an alert named it after <epoch>. On 2026-12-11
+# PER-220's fix was merged, deployed and passing, yet its last alert (22 h
+# before) still read as "did not clear". A fix merged but never deployed is
+# still caught, on the check's next alert or repeat reminder.
+fails_since() {
+    grep -qxF "$1" "$WORK/current" || return 1
+    grep -qxF "$1" "$WORK/alerts" || return 0
+    _fs_seen=""
+    [ -f "$INCIDENT_DIR/$1" ] && read -r _fs_opened _fs_seen _fs_plan < "$INCIDENT_DIR/$1"
+    is_number "$_fs_seen" && [ "$_fs_seen" -gt "$2" ]
+}
+
 MODE=sync
 case "${1:-}" in
     '') ;;
@@ -602,8 +617,9 @@ done < "$WORK/active"
 
 # ── The builder's draft PRs -> comments, once per PR ─────────────────────
 #
-# Read above, before the absent loop. A merged fix whose finding is still present MERGED_GRACE_SECONDS later gets
-# one more comment. Either it was never deployed, or it did not fix the fault.
+# Read above, before the absent loop. A merged fix whose finding still fails
+# after the merge (fails_since), MERGED_GRACE_SECONDS later, gets one more
+# comment. Either it was never deployed, or it did not fix the fault.
 # The builder does not retry an issue it has finished, and should not: a fix
 # that merged and did not hold is the builder's judgement failing, which is a
 # human's call (TODO 51).
@@ -620,7 +636,7 @@ if [ "$pulls_ok" = 1 ]; then
         while IFS="$_tab" read -r pr_url pr_title merged; do
             case "$pr_url" in https://github.com/*/pull/[0-9]*) ;; *) continue ;; esac
             if is_number "$merged" && [ $((NOW - merged)) -ge "$MERGED_GRACE_SECONDS" ] &&
-               grep -qxF "$key" "$WORK/current" &&
+               fails_since "$key" "$merged" &&
                ! grep -qxF "persist $pr_url" "$PRS_POSTED_DIR/$ref" 2>/dev/null; then
                 case "$pr_title" in '[hand-back]'*) ;; *)
                     printf '**The builder'"'"'s fix did not clear this finding.** %s was merged %sh ago and the finding is still present. Either it is not deployed yet, or it did not fix the fault. The builder does not retry an issue it has finished, so this needs a human. Remove `agent/fleet` to adopt it.\n' \
@@ -726,7 +742,7 @@ EOF
                 fi ;;
             *)
                 if is_number "$_merged"; then
-                    if [ "$_present" = 1 ] && [ $((NOW - _merged)) -ge "$MERGED_GRACE_SECONDS" ]; then
+                    if [ $((NOW - _merged)) -ge "$MERGED_GRACE_SECONDS" ] && fails_since "$2" "$_merged"; then
                         WANT=$NEEDS_DECISION_ID
                         WHY="$_url was merged $(((NOW - _merged) / 3600))h ago and \`$2\` still fails: not deployed, or it did not fix the fault."
                     fi
