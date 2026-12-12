@@ -214,8 +214,18 @@ these files says so in the first line of its PR, because its own edit was
 never run. Still open: the attempt's code runs as the builder account (its
 unit tests, Ansible plugins and lookups in the converge), so a deliberately
 hostile change could tamper with the judge while it runs; closing that needs
-the rig under an account of its own. The unit verdict has the same gap: the
-worktree's `tests/run_unit_tests.sh` judges the attempt (PER-237).
+the rig under an account of its own.
+
+**The unit runner is main's too (PER-237, 2026-12-12).** It was
+`tests/run_unit_tests.sh`, so an attempt could make it exit 0 and pass the unit
+verdict, in the builder and in CI on its own PR. It is now
+`scripts/ci/run_unit_tests.sh`, a path the builder may not change, like
+`scripts/ci/lint.sh`: an attempt that edits it is refused, and every copy that
+judges an attempt is main's. It still runs every `tests/unit/*_test.sh` in the
+attempt's tree, so new suites need no runner change. A builder change to how
+suites run is refused rather than flagged: it is a human change. Still open:
+an attempt can weaken a suite it is judged by, or `tests/lib/render_j2.py`,
+which most suites render their template with. Both show in the diff, by name.
 
 The rig's limits carry over: it is Debian on x86 with a fake vault. It cannot see Pi hardware, OPNsense or real data
 (ARCHITECTURE_DECISIONS.md, § Test Environments).

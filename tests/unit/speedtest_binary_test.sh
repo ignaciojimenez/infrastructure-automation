@@ -9,7 +9,7 @@
 #
 #   tests/unit/speedtest_binary_test.sh
 #
-# The harness is POSIX sh (run_unit_tests.sh invokes every case with `sh`,
+# The harness is POSIX sh (scripts/ci/run_unit_tests.sh invokes every case with `sh`,
 # regardless of shebang, and CI's sh is dash). The script UNDER test is bash,
 # and so are the stubs — they carry their own bash shebang and are executed,
 # not sourced, so nothing bash-only leaks into this file. Verified under dash.

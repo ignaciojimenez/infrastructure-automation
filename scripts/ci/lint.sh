@@ -67,10 +67,11 @@ syntax_check_playbooks() {
 }
 
 # SC1091 excluded: the cases source ../lib/harness.sh at runtime on the
-# container, a path shellcheck cannot follow from the repo. Scoped to tests/:
-# scripts/ is not clean yet (see the workflow).
+# container, a path shellcheck cannot follow from the repo. Scoped to tests/
+# and scripts/ci/, whose unit runner was tests/run_unit_tests.sh until PER-237:
+# the rest of scripts/ is not clean yet (see the workflow).
 shellcheck_tests() {
-    shellcheck -e SC1091 tests/*.sh tests/lib/*.sh tests/cases/*.sh tests/unit/*.sh
+    shellcheck -e SC1091 tests/*.sh tests/lib/*.sh tests/cases/*.sh tests/unit/*.sh scripts/ci/*.sh
 }
 
 role_structure() {

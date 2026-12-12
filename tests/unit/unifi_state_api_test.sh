@@ -86,7 +86,7 @@ EOF
 
 # Starts a fake of one flavor. Called directly, never inside $(...): a
 # subshell would keep the PID from the trap, and the orphaned server would
-# hold the caller's output pipe open (it hung run_unit_tests.sh once).
+# hold the caller's output pipe open (it hung scripts/ci/run_unit_tests.sh once).
 # stderr goes to /dev/null for the same reason.
 start() {
     python3 -I "$WORK/fake.py" "$1" > "$WORK/port.$1" 2>/dev/null &

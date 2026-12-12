@@ -1,10 +1,19 @@
 #!/bin/sh
-# Runner for the laptop-side unit tests.
+# Runner for the unit suites, tests/unit/*_test.sh — run by
+# .github/workflows/ansible-lint.yml, by the unattended builder, and by hand.
 #
-#   tests/run_unit_tests.sh            # all of them
-#   tests/run_unit_tests.sh sweep      # only names matching "sweep"
+#   scripts/ci/run_unit_tests.sh            # all of them
+#   scripts/ci/run_unit_tests.sh sweep      # only names matching "sweep"
 #
-# Separate from run_tests.sh on purpose. That one stages the repo onto a
+# Why it lives in scripts/ci/ and not tests/: its verdict judges builder
+# attempts, and tests/ is the builder's to edit, because an attempt must add
+# tests. In tests/, an attempt could make this script exit 0 and be judged by
+# that, in the builder and in CI on its PR alike (PER-237). scripts/ci/ is a
+# path the builder may not change, so every copy of this script that judges
+# an attempt is main's. Adding a suite needs no change here: every
+# tests/unit/*_test.sh in the tree is run.
+#
+# Separate from tests/run_tests.sh on purpose. That one stages the repo onto a
 # disposable LXC and connects as root to force real faults; these need no
 # container, no network and no privilege — they render a .j2 and feed the result
 # hand-written input. Merging them would blur a contract that is deliberately
@@ -18,14 +27,14 @@
 set -u
 
 CDPATH=''
-ROOT=$(cd -- "$(dirname -- "$0")" && pwd)
+REPO=$(cd -- "$(dirname -- "$0")/../.." && pwd)
 FILTER="${1:-}"
 
 pass=0
 fail=0
 failed=""
 
-for t in "$ROOT"/unit/*_test.sh; do
+for t in "$REPO"/tests/unit/*_test.sh; do
     [ -f "$t" ] || continue
     name=$(basename "$t" _test.sh)
     case "$name" in
