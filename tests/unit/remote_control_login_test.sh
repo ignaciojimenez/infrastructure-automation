@@ -136,16 +136,23 @@ else
     fail "malformed: rc=$rc out=$out"
 fi
 
-printf '\n── The probe: what `claude auth status` says becomes the two files\n'
+printf '\n── The probe: what claude auth status says becomes the two files\n'
 PROBE="$WORK/probe.sh"
 if [ -f "$TPL/remote_control_login_probe.sh.j2" ] \
     && python3 "$REPO_ROOT/tests/lib/render_j2.py" "$TPL/remote_control_login_probe.sh.j2" "$PROBE" \
         workbench_agent_user=builder; then
     # The stub prints $STUB_JSON and exits $STUB_RC, as `claude auth status` does
     # (0 logged in, 1 not: code.claude.com/docs cli-reference).
-    printf '#!/bin/sh\n[ "$1 $2" = "auth status" ] || exit 9\nprintf "%%s\\n" "$STUB_JSON"\nexit "${STUB_RC:-0}"\n' \
-        > "$WORK/claude"
-    chmod +x "$WORK/claude"
+    make_stub() {
+        cat > "$WORK/claude" <<'STUB'
+#!/bin/sh
+[ "$1 $2" = "auth status" ] || exit 9
+printf '%s\n' "$STUB_JSON"
+exit "${STUB_RC:-0}"
+STUB
+        chmod +x "$WORK/claude"
+    }
+    make_stub
     run_probe() {
         perr=$(STUB_JSON="$1" STUB_RC="${2:-0}" CLAUDE_BIN="$WORK/claude" \
             CLAUDE_RC_STATE_DIR="${STATE:-$WORK/state}" sh "$PROBE" 2>&1)
@@ -210,8 +217,7 @@ if [ -f "$TPL/remote_control_login_probe.sh.j2" ] \
 
     # A path that is a file, not a directory: unwritable even as root (CI).
     # Both ways out: the end-date file (logged in) and the marker (logged out).
-    printf '#!/bin/sh\nprintf "%%s\\n" "$STUB_JSON"\nexit "${STUB_RC:-0}"\n' > "$WORK/claude"
-    chmod +x "$WORK/claude"
+    make_stub
     : > "$WORK/notadir"
     STATE="$WORK/notadir"
     run_probe '{"loggedIn": true, "loginExpiresAt": "2027-01-03T04:50:02.433Z"}'
