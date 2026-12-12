@@ -146,8 +146,13 @@ fi
 # (any case) turned into "<team key> <digits>". That stops Linear linking the
 # PR to that issue. The model's summary and the Tier 2 plan can both name
 # issues; PER-85 itself appears in plans.
+# The PR's own branch is put back afterwards: a task's branch (builder/per-238)
+# names its own issue, which the title links anyway, and "## Roll back" prints
+# it as a command to paste (PER-238 printed `bin/rollback builder/per 238`).
 _key_ci=$(printf '%s' "${REF%%-*}" | awk '{ for (i = 1; i <= length($0); i++) { c = substr($0, i, 1); printf "[%s%s]", toupper(c), tolower(c) } }')
-unlink() { sed -E "s/(^|[^A-Za-z0-9])(${_key_ci})-([0-9])/\1\2 \3/g"; }
+_unlink_re="s/(^|[^A-Za-z0-9])(${_key_ci})-([0-9])/\1\2 \3/g"
+_branch_unlinked=$(printf '%s' "$BRANCH" | sed -E "$_unlink_re")
+unlink() { sed -E -e "$_unlink_re" -e "s#${_branch_unlinked}#${BRANCH}#g"; }
 
 g() { git -c user.name="$GIT_NAME" -c user.email="$GIT_EMAIL" "$@"; }
 

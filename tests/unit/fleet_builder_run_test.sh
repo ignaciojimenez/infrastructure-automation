@@ -1108,7 +1108,15 @@ if [ "$RC" -eq 0 ] && [ "$(task_branch_files PER-970)" = "scripts/check_x.sh" ] 
 else
     fail "task push: rc=$RC $(git -C "$WORK/origin.git" log -1 --format=%s builder/per-970 2>&1) $(cat "$WORK/err")"
 fi
-others=$({ printf '%s\n' "$title"; cat "$STUB_DIR/gh.body"; } | grep -o '[Pp][Ee][Rr]-[0-9][0-9]*' | sort -u | tr '\n' ' ')
+# PER-238: unlinking must not break the PR's own branch, which Roll back
+# prints as a command to paste.
+if grep -qxF 'bin/rollback builder/per-970' "$STUB_DIR/gh.body" && ! grep -q 'builder/per 970' "$STUB_DIR/gh.body"; then
+    pass "a task's Roll back names its branch intact: bin/rollback builder/per-970"
+else
+    fail "task roll back branch: $(grep -n 'bin/rollback' "$STUB_DIR/gh.body")"
+fi
+# Its own branch is the one place the body may name the issue.
+others=$({ printf '%s\n' "$title"; sed 's#builder/per-970##g' "$STUB_DIR/gh.body"; } | grep -o '[Pp][Ee][Rr]-[0-9][0-9]*' | sort -u | tr '\n' ' ')
 if [ "$others" = "PER-970 " ] && grep -q -- "--head builder/per-970 --title feat(PER-970): add a dry-run flag, like PER 85 asked" "$STUB_DIR/gh.create" &&
    grep -q "see PER 120" "$STUB_DIR/gh.body"; then
     pass "the title links PER-970 and nothing else; the model's other mentions stay de-linked"
