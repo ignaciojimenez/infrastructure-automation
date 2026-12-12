@@ -93,31 +93,51 @@ git branch "$REVERT" "$(git -C "$WT" rev-parse HEAD)"
 
 # ── What to do next ───────────────────────────────────────────────────────
 # section <heading> — the "## <heading>" section of the body, from its heading
-# up to the next level-1 or level-2 heading or a --- rule. Fenced blocks are
-# skipped over, so a plan quoted inside one (it carries its own "## Rollback")
-# is never taken for the PR's section. Trailing blank lines dropped.
+# up to the next level-1 or level-2 heading or a --- rule; the first such
+# heading only. Fences are tracked: a plan quoted inside one (builder PRs carry
+# its own "## Rollback") is never taken for the PR's section, and a "# comment"
+# or "---" inside a fence does not end it. Trailing blank lines dropped.
 section() {
     awk -v want="## $1" '
         { line = $0; sub(/[ \t]+$/, "", line) }
-        !fence && line == want { on = 1; n = 0 }
+        !fence && !seen && line == want { on = seen = 1 }
         !fence && on && n > 0 && (line ~ /^##? / || line ~ /^---+$/) { on = 0 }
         line ~ /^[ \t]*(```|~~~)/ { fence = !fence }
         on { buf[++n] = $0; if (line != "") last = n }
         END { for (i = 1; i <= last; i++) print buf[i] }
     ' "$TMP/body.md"
 }
-# leave_behind — the items under "Revert leaves behind:" in the Roll back
-# section: the list (or fenced block) that follows it, one record per line.
+# without_self — the Roll back section minus its heading and the paragraphs
+# about running bin/rollback, which is what just ran: a fenced block holding a
+# bin/rollback line drops with the paragraph either side of it (the line that
+# introduces it, the sentence on what it prints), an unfenced paragraph naming
+# it drops alone. Paragraphs are split on blank lines outside fences.
+without_self() {
+    awk '
+        BEGIN { n = 0 }
+        NR == 1 { next }
+        { line = $0; sub(/[ \t]+$/, "", line) }
+        !fence && line == "" { if (n in p) n++; next }
+        { if (!(n in p)) { p[n] = $0; fenced[n] = (line ~ /^[ \t]*(```|~~~)/) } else p[n] = p[n] "\n" $0 }
+        line ~ /^[ \t]*(```|~~~)/ { fence = !fence }
+        index($0, "bin/rollback ") { self[n] = 1 }
+        END {
+            if (n in p) n++
+            for (i = 0; i < n; i++) if (self[i]) { drop[i] = 1; if (fenced[i]) { drop[i - 1] = 1; drop[i + 1] = 1 } }
+            for (i = 0; i < n; i++) if (!drop[i]) { if (out++) print ""; print p[i] }
+        }
+    '
+}
+# leave_behind — the items under the line "Revert leaves behind:", per I3: past
+# blank lines, every line starting "- " until the first one that does not.
 leave_behind() {
     awk '
-        !fence && !seen && /Revert leaves behind:/ { seen = 1; next }
-        seen && !started && /^[ \t]*$/ { next }
-        seen && !started && /^[ \t]*(```|~~~)/ { started = 1; infence = 1; next }
-        seen && infence { if ($0 ~ /^[ \t]*(```|~~~)/) exit; print; next }
-        seen && /^[ \t]*[-*] / { started = 1; print; next }
-        seen && started { exit }
-        seen { exit }
-        /^[ \t]*(```|~~~)/ { fence = !fence }
+        { line = $0; sub(/[ \t]+$/, "", line) }
+        !seen && line == "Revert leaves behind:" { seen = 1; next }
+        !seen { next }
+        !started && line == "" { next }
+        /^- / { started = 1; print; next }
+        { exit }
     '
 }
 
@@ -129,17 +149,14 @@ printf 'Nothing was signed, pushed or deployed.\n'
 section 'Roll back' >"$TMP/rollback.md"
 printf '\n── Roll back, from PR #%s\n\n' "$NUMBER"
 if [ -s "$TMP/rollback.md" ]; then
-    # Its bin/rollback line is the command that just ran.
-    sed '1d' "$TMP/rollback.md" | grep -v 'bin/rollback ' | sed '/./,$!d'
+    without_self <"$TMP/rollback.md"
     leave_behind <"$TMP/rollback.md" >"$TMP/left"
-    k=$(grep -c . "$TMP/left" || true)
-    if [ "$k" -gt 0 ]; then
-        [ "$k" -eq 1 ] && things=thing || things=things
-        printf '\nThe revert does not remove these %s %s. Commit a `state: absent` tombstone for each on %s before merging it (a unit: stop and disable it too; a package: accept it, or pin a version). See docs/ROLLBACK.md, "What a revert does not undo".\n' \
-            "$k" "$things" "$REVERT"
+    if [ -s "$TMP/left" ]; then
+        printf '\nBefore git ms, commit a `state: absent` tombstone on %s for each item under "Revert leaves behind:" (a unit: stop and disable it too; a package: accept it, or pin a version). See docs/ROLLBACK.md, "What a revert does not undo".\n' \
+            "$REVERT"
     fi
 else
-    printf 'PR #%s has no Roll back section, so what the revert leaves behind was never checked. Look in `git show --stat %s` for new files, cron entries, units and packages, and give each a `state: absent` tombstone on %s before merging it (docs/ROLLBACK.md, "What a revert does not undo").\n' \
+    printf 'PR #%s has no Roll back section, so what the revert leaves behind was never checked. Look in `git show --stat %s` for new files, cron entries, units and packages, and give each a `state: absent` tombstone on %s before git ms (docs/ROLLBACK.md, "What a revert does not undo").\n' \
         "$NUMBER" "$short_merge" "$REVERT"
 fi
 

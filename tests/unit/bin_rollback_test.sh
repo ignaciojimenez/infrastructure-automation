@@ -103,6 +103,7 @@ H8=$(feature fleet-8 f8.txt eight); merge fleet-8 8
 H7=$(feature fleet-7 f7.txt seven)   # never merged: squash-merged on GitHub
 H2=$(feature fleet-2 f2.txt two)     # PR still open
 H9=$(feature fleet-9 f9.txt nine); merge fleet-9 9
+H10=$(feature fleet-10 f10.txt ten); merge fleet-10 10
 
 g init -q --bare "$WORK/origin.git"
 g push -q "$WORK/origin.git" main
@@ -159,6 +160,7 @@ Revert leaves behind:
 From the laptop, after merging:
 
 ```sh
+# cobra only
 ansible-playbook ansible/playbooks/services.yml --limit cobra --tags plex
 ```
 
@@ -168,16 +170,45 @@ The fix holds when `cobra.plex` stops appearing.
 
 ## Roll back
 
-`bin/rollback builder/fleet-1`
+🔴 **Main did not converge again after this change** on the rig (`audio_streaming`, deb12): failed=1. Reverting this change may not bring a host back to main by itself: work out the rollback before merging.
+
+If this change breaks a host once it is deployed, from the laptop:
+
+```sh
+bin/rollback builder/fleet-1
+```
+
+That makes the revert on a local branch and prints the signed merge to run, then the commands under *Deploy, then check*, to run again.
+
+- `media` (deb12): the revert leaves 2 thing(s) behind, listed below.
+- `audio_streaming` (deb12): main did not converge again after the change (🔴 above).
 
 Revert leaves behind:
 
-- `added cron choco: rig-revert-plant`
-- `added file /etc/rig-revert-plant.conf`
+- media: `added cron choco: rig-revert-plant`
+- media: `added file /etc/rig-revert-plant.conf`
+
+Each of these stays on a host after a revert. Give it a `state: absent` task in the revert, or accept it as one-way (docs/ROLLBACK.md, "What a revert does not undo").
 
 ---
 builder-cost-usd: 0.43
 builder-attempt: 1
+EOF
+# Verified clean: a Roll back section with no list, so no tombstone note.
+sed '/^🔴/,$d' "$WORK/body_full.md" > "$WORK/body_clean.md"
+cat >> "$WORK/body_clean.md" <<'EOF'
+If this change breaks a host once it is deployed, from the laptop:
+
+```sh
+bin/rollback builder/fleet-10
+```
+
+That makes the revert on a local branch and prints the signed merge to run, then the commands under *Deploy, then check*, to run again.
+
+- `media` (deb12): revert verified clean on the rig. Main converged again with `failed=0`, and all 3 snapshot records the change made were undone.
+
+---
+builder-cost-usd: 0.20
 EOF
 cat > "$WORK/body_noroll.md" <<'EOF'
 A hand-written PR.
@@ -219,6 +250,7 @@ fixture builder/fleet-6 MERGED 6 "$H6" "$WORK/body_noroll.md"
 fixture builder/fleet-7 MERGED 7 "$H7" "$WORK/body_full.md"
 fixture builder/fleet-8 MERGED 8 "$H8" "$WORK/body_full.md"
 fixture builder/fleet-9 MERGED 9 "$H9" "$WORK/body_full.md"
+fixture builder/fleet-10 MERGED 10 "$H10" "$WORK/body_clean.md"
 
 cat > "$WORK/bin/gh" <<EOF
 #!/bin/sh
@@ -279,18 +311,26 @@ else fail "gh call: $(cat "$WORK/gh.log")"; fi
 
 if hasx "git ms $R" &&
     hasx '## Deploy, then check' &&
-    hasx 'ansible-playbook ansible/playbooks/services.yml --limit cobra --tags plex' &&
+    hasx '# cobra only' && hasx 'ansible-playbook ansible/playbooks/services.yml --limit cobra --tags plex' &&
     hasx 'Run each command twice: the second run must report `changed=0` for every host.' &&
     hasx 'The fix holds when `cobra.plex` stops appearing.' &&
     ! has 'FENCED-WRONG-COMMAND' && ! has 'builder-cost-usd' && ! has 'Unit tests:'; then
     pass "prints the git ms line and the deploy block verbatim, and only that block"
 else fail "git ms line or deploy block"; show; fi
 
-if hasx '- `added cron choco: rig-revert-plant`' && hasx '- `added file /etc/rig-revert-plant.conf`' &&
-    has 'state: absent' && has 'does not remove these 2 things' && ! has 'fenced-fake-item' &&
-    ! hasx '`bin/rollback builder/fleet-1`'; then
+if hasx '- media: `added cron choco: rig-revert-plant`' && hasx '- media: `added file /etc/rig-revert-plant.conf`' &&
+    has "tombstone on $R for each item" && ! has 'fenced-fake-item'; then
     pass "prints the leave-behind list with the tombstone note, not the fenced fake"
 else fail "leave-behind list"; show; fi
+
+if has '🔴 **Main did not converge again after this change**' &&
+    hasx '- `media` (deb12): the revert leaves 2 thing(s) behind, listed below.' &&
+    has 'Give it a `state: absent` task in the revert' &&
+    ! has 'If this change breaks a host' && ! has 'That makes the revert on a local branch' &&
+    ! hasx 'bin/rollback builder/fleet-1' &&
+    [ "$(printf '%s\n' "$out" | grep -cxF '```sh')" = 1 ]; then
+    pass "prints the rest of the Roll back section, without its own bin/rollback paragraphs"
+else fail "Roll back section"; show; fi
 
 # Order matters on a phone: tombstones before git ms, git ms before the deploy.
 _lb=$(printf '%s\n' "$out" | grep -nF 'rig-revert-plant`' | head -1 | cut -d: -f1)
@@ -325,15 +365,23 @@ else fail "conflict left something: $(ls "$CALLER/.git/worktrees" 2>&1)"; fi
 
 _before=$(g -C "$CALLER" rev-parse revert/builder/fleet-8)
 run builder/fleet-8
-if [ "$rc" -ne 0 ] && has 'already exists' &&
+if [ "$rc" -ne 0 ] && has 'already exists' && [ ! -s "$WORK/gh.log" ] &&
     [ "$(g -C "$CALLER" rev-parse revert/builder/fleet-8)" = "$_before" ]; then
-    pass "branch already exists: refused, and the branch is unchanged"
+    pass "branch already exists: refused before gh is asked, and the branch is unchanged"
 else fail "existing branch (rc=$rc)"; show; fi
+
+# ── A Roll back section with nothing left behind ──────────────────────────
+run builder/fleet-10
+if [ "$rc" -eq 0 ] && branch_exists builder/fleet-10 &&
+    hasx '- `media` (deb12): revert verified clean on the rig. Main converged again with `failed=0`, and all 3 snapshot records the change made were undone.' &&
+    ! has 'for each item' && ! has 'no Roll back section' && ! has 'bin/rollback builder/fleet-10'; then
+    pass "verified clean: the outcome line, and no tombstone note"
+else fail "verified clean (rc=$rc)"; show; fi
 
 # ── A body with no Roll back section ──────────────────────────────────────
 run builder/fleet-6
 if [ "$rc" -eq 0 ] && branch_exists builder/fleet-6 &&
-    has 'no Roll back section' && ! has 'does not remove these' &&
+    has 'no Roll back section' && ! has 'for each item' &&
     hasx 'ansible-playbook ansible/playbooks/deploy_monitoring.yml' && hasx "git ms revert/builder/fleet-6"; then
     pass "no Roll back section: the branch is made, and the output says nothing was checked"
 else fail "no Roll back section (rc=$rc)"; show; fi
