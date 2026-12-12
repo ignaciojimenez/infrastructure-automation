@@ -15,6 +15,7 @@
 #             -> the model edits files (no shell, no MCP, no web)
 #             -> diff limits -> unit tests -> (a fault) its new tests fail
 #                on main -> CI lint -> rig_loop.sh
+#             -> rig_loop.sh --revert-check (reported, never failing)
 #             -> commit, push, draft PR
 #   handback: an empty commit and a draft PR "[hand-back] …" carrying the
 #             reasons and the last diff
@@ -66,6 +67,8 @@ EFFORT="{{ builder_effort }}"
 BUDGET_USD="{{ builder_budget_usd }}"
 CLAUDE_TIMEOUT={{ builder_claude_timeout_seconds }}
 RIG_TIMEOUT={{ builder_rig_timeout_seconds }}
+# The revert checks' budget, all of them together (see "The revert check").
+REVERT_TIMEOUT={{ builder_revert_timeout_seconds }}
 # "<function>:<deb12|deb13> ..." — the functions the rig is known to converge,
 # and on which container. A change to any other function is reported in the PR
 # as not exercised. See "The rig" below.
@@ -520,14 +523,19 @@ env -u CLAUDE_CODE_OAUTH_TOKEN sh "$LINT" > "$JOB/lint.log" 2>&1 ||
 # A path maps to its function: ansible/roles/services/<role>/ (plex, samba
 # and transmission are the media function), group_vars/<function>.yml, and
 # scripts/services/<dir>/ when the directory is a function's name.
-rig_targets() {
+#
+# path_functions prints "<function>\t<path>" for every changed path, with "-"
+# for a path that maps to no function; the revert check below reads the "-"s.
+path_functions() {
     git diff --cached --name-only | awk -F/ '
-        $1 == "ansible" && $2 == "roles" && $3 == "services" && NF > 4 { print $4; next }
+        function m(f) { return (f == "plex" || f == "samba" || f == "transmission") ? "media" : f }
+        $1 == "ansible" && $2 == "roles" && $3 == "services" && NF > 4 { print m($4) "\t" $0; next }
         $1 == "ansible" && $2 == "inventory" && $3 == "group_vars" && NF == 4 && $4 ~ /[.]yml$/ {
-            f = $4; sub(/[.]yml$/, "", f); print f; next }
-        $1 == "scripts" && $2 == "services" && NF > 3 { print $3 }' |
-        sed -e 's/^plex$/media/' -e 's/^samba$/media/' -e 's/^transmission$/media/' | sort -u
+            f = $4; sub(/[.]yml$/, "", f); print m(f) "\t" $0; next }
+        $1 == "scripts" && $2 == "services" && NF > 3 { print m($3) "\t" $0; next }
+        { print "-\t" $0 }'
 }
+rig_targets() { path_functions | cut -f1 | grep -vx -- - | sort -u; }
 rig_platform() {
     for _e in $RIG_FUNCTIONS; do
         [ "${_e%%:*}" = "$1" ] && { echo "${_e#*:}"; return 0; }
@@ -552,6 +560,90 @@ done
 if [ ! -s "$JOB/rig_runs" ]; then
     env -u CLAUDE_CODE_OAUTH_TOKEN timeout "$RIG_TIMEOUT" sh "$RIG_LOOP" > "$JOB/rig.log" 2>&1 ||
         fail 3 "rig_loop.sh failed" "$JOB/rig.log"
+fi
+
+# ── The revert check: what undoing this change would leave on a host ──────
+#
+# docs/ROLLBACK.md § 3. For each target the rig converged above, on its own
+# fresh container: main as the attempt started ($JOB/base), the change, then
+# main again (rig_loop.sh --revert-check). Its findings go in the PR's
+# "## Roll back" section, and nothing here fails the attempt: a cron entry
+# the revert leaves behind can be a legitimate one-way change, and main not
+# converging again is a 🔴 line for the review, not a hand-back. A check that
+# could not run says so, with the reason, and never reads as a clean revert.
+#
+# Targets: each function in rig_runs; a function the rig cannot carry is
+# "not checked"; with no function, the base rig, but only when the change
+# touches a path that deploys (not tests/, docs/ or *.md).
+#
+# One time budget for all of them (builder_revert_timeout_seconds), counted
+# from here, so the service's TimeoutStartSec can never kill the attempt for
+# the sake of a check that only informs it.
+#
+#   $JOB/revert_results  "<target>\t<platform>\t<outcome>\t<detail>"
+#                        outcome: clean | left | nomain | unchecked
+#   $JOB/revert_left     "<target>\t<record>", redacted: the PR is public, and
+#                        a cron entry with no Ansible name is keyed by its
+#                        whole command line, which can carry a webhook
+base_sha=$(head -1 "$JOB/base" 2>/dev/null)
+revert_deadline=$(($(date +%s) + REVERT_TIMEOUT))
+: > "$JOB/revert_results"
+: > "$JOB/revert_left"
+revert_result() { printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" >> "$JOB/revert_results"; }
+# revert_check <target> <platform> [rig_loop.sh flags...]
+revert_check() {
+    _t=$1 _p=$2
+    shift 2
+    case "$base_sha" in
+        *[!0-9a-f]*|"") revert_result "$_t" "$_p" unchecked "no base commit was recorded for this attempt"; return 0 ;;
+    esac
+    _left=$((revert_deadline - $(date +%s)))
+    if [ "$_left" -lt 60 ]; then
+        revert_result "$_t" "$_p" unchecked "the revert checks' time budget (${REVERT_TIMEOUT} s) ran out"
+        return 0
+    fi
+    _log="$JOB/revert-$_t.log"
+    env -u CLAUDE_CODE_OAUTH_TOKEN timeout "$_left" sh "$RIG_LOOP" "$@" --revert-check "$base_sha" > "$_log" 2>&1
+    _rc=$?
+    # rig_loop.sh colours its own lines; the records are plain.
+    sed "s/$(printf '\033')\[[0-9;]*m//g" "$_log" > "$_log.plain"
+    _n=$(sed -n 's/^leave-behind: //p' "$_log.plain" | redact | tr '`' "'" |
+        awk -v t="$_t" '{ print t "\t" $0 }' | tee -a "$JOB/revert_left" | wc -l | tr -d ' ')
+    _seen=$(grep -c '^change: ' "$_log.plain")
+    _err=$(sed -n 's/^error: //p' "$_log.plain" | tail -1 | redact | tr '`' "'" | cut -c1-300)
+    if [ "$_rc" -eq 0 ] && grep -q 'converged again with failed=0 after the change' "$_log.plain"; then
+        if [ "$_n" -eq 0 ]; then revert_result "$_t" "$_p" clean "$_seen"
+        else revert_result "$_t" "$_p" left "$_n"; fi
+    elif [ "$_rc" -ne 0 ] && printf '%s\n' "$_err" | grep -q 'did not converge again'; then
+        # "... after the change: <recap>", or "... again (<recap>), and snapshot 1 failed".
+        _why=$(printf '%s\n' "$_err" | sed -e 's/.*did not converge again after the change: //' \
+            -e 's/.*did not converge again (\(.*\)), and snapshot 1 failed.*/\1; no snapshot was taken after it/')
+        revert_result "$_t" "$_p" nomain "$_why"
+    else
+        # Whatever it printed, no verdict means no finding: drop its records.
+        awk -F '\t' -v t="$_t" '$1 != t' "$JOB/revert_left" > "$JOB/revert_left.tmp" &&
+            mv "$JOB/revert_left.tmp" "$JOB/revert_left"
+        if [ "$_rc" -eq 124 ]; then _why="it timed out after $_left s"
+        elif [ "$_rc" -eq 0 ]; then _why="rig_loop.sh exited 0 without a revert verdict"
+        else _why="rig_loop.sh failed (exit $_rc)${_err:+: $_err}"; fi
+        revert_result "$_t" "$_p" unchecked "the rig revert check did not finish: $_why"
+    fi
+    return 0
+}
+for f in $(rig_targets); do
+    case "$f" in *[!a-z0-9_]*) continue ;; esac
+    if ! platform=$(rig_platform "$f"); then
+        revert_result "$f" - unchecked "the rig does not converge it (not in \`builder_rig_functions\`)"
+        continue
+    fi
+    flag=""
+    [ "$platform" = deb12 ] && flag=--deb12
+    # shellcheck disable=SC2086  # $flag is one word or none
+    revert_check "$f" "$platform" $flag --function "$f"
+done
+if [ ! -s "$JOB/rig_runs" ] &&
+    path_functions | awk -F '\t' '$1 == "-" && $2 !~ /^(tests|docs)\// && $2 !~ /[.]md$/ { f = 1 } END { exit !f }'; then
+    revert_check base deb13
 fi
 
 # ── How to deploy it, and how to tell it worked ───────────────────────────
@@ -638,6 +730,54 @@ fi
 # A fault's incident key, from the description the filer wrote.
 incident_key=$(sed -n 's/.*incident key `\([^`]*\)`.*/\1/p' "$JOB/issue.md" | head -1)
 
+# roll_back_section — the PR's "## Roll back", from the revert check above
+# and never from the model. Its format is a contract: bin/rollback prints the
+# "Revert leaves behind:" list back out of the PR body (ROLLBACK.md § 2), so
+# the line stays exact, each item is "- <target>: `<record>`", and the list
+# ends at the first line that is not an item.
+roll_back_section() {
+    _tab=$(printf '\t')
+    printf '\n## Roll back\n\n'
+    while IFS="$_tab" read -r _t _p _o _d; do
+        [ "$_o" = nomain ] || continue
+        printf '🔴 **Main did not converge again after this change** on the rig (`%s`, %s): %s. Reverting this change may not bring a host back to main by itself: work out the rollback before merging.\n\n' "$_t" "$_p" "$_d"
+    done < "$JOB/revert_results"
+    printf 'If this change breaks a host once it is deployed, from the laptop:\n\n```sh\nbin/rollback %s\n```\n\n' "$BRANCH"
+    printf 'That makes the revert on a local branch and prints the signed merge to run, then the commands under *Deploy, then check*, to run again.\n\n'
+    if [ ! -s "$JOB/revert_results" ]; then
+        printf -- '- revertibility not checked: the change touches only tests and docs, so a revert has nothing on a host to undo.\n'
+        return 0
+    fi
+    while IFS="$_tab" read -r _t _p _o _d; do
+        if [ "$_t" = base ]; then _name="the base rig (\`site.yml\`, $_p)"
+        elif [ "$_p" = - ]; then _name="\`$_t\`"
+        else _name="\`$_t\` ($_p)"; fi
+        case "$_o" in
+            clean)
+                if [ "$_d" -gt 0 ]; then
+                    printf -- '- %s: revert verified clean on the rig. Main converged again with `failed=0`, and all %s snapshot records the change made were undone.\n' "$_name" "$_d"
+                else
+                    printf -- '- %s: revert verified clean on the rig, but the snapshot recorded nothing the change did, so this shows little.\n' "$_name"
+                fi ;;
+            left) printf -- '- %s: the revert leaves %s thing(s) behind, listed below.\n' "$_name" "$_d" ;;
+            nomain) printf -- '- %s: main did not converge again after the change (🔴 above).\n' "$_name" ;;
+            *) printf -- '- %s: revertibility not checked: %s.\n' "$_name" "$_d" ;;
+        esac
+    done < "$JOB/revert_results"
+    if [ -s "$JOB/revert_left" ]; then
+        printf '\nRevert leaves behind:\n\n'
+        head -40 "$JOB/revert_left" | while IFS="$_tab" read -r _t _r; do
+            printf -- '- %s: `%s`\n' "$_t" "$_r"
+        done
+        _more=$(($(wc -l < "$JOB/revert_left") - 40))
+        [ "$_more" -le 0 ] || printf '\nAnd %s more, in the job'"'"'s revert log on the workbench.\n' "$_more"
+        printf '\nEach of these stays on a host after a revert. Give it a `state: absent` task in the revert, or accept it as one-way (docs/ROLLBACK.md, "What a revert does not undo").\n'
+    fi
+    if grep -qE "${_tab}(clean|left|nomain)${_tab}" "$JOB/revert_results"; then
+        printf '\nThe rig compares files, links and directories under `/etc`, `/usr/local`, `/opt` and the scripts directory, crontabs, packages and failed units. It does not see file modes, `/var/lib`, Docker volumes or service data.\n'
+    fi
+}
+
 # ── Commit, push, draft PR ────────────────────────────────────────────────
 
 attempt=$(basename "$JOB" | sed 's/.*-//')
@@ -698,6 +838,7 @@ g commit --quiet -m "$ctype($TAG): ${subject:-builder change}" || die "commit fa
     elif [ "$KIND" = task ]; then
         printf '\nThen check the acceptance test in the task this PR'"'"'s title links.\n'
     fi
+    roll_back_section
     printf '\n---\n'
     # Machine-readable, so "merged without edits" and cost per merged PR can be
     # computed from GitHub alone.

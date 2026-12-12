@@ -252,6 +252,13 @@ builder_effort: high
 builder_budget_usd: 10
 builder_claude_timeout_seconds: 1800
 builder_rig_timeout_seconds: 2700
+# All of an attempt's revert checks together (rig_loop.sh --revert-check,
+# docs/ROLLBACK.md § 3): three converges per function on a fresh container.
+# A check the budget cannot fit is reported "not checked", never failed.
+# About 5 min per base-rig check: the PER-221 acceptance ran three on CT 199
+# in 15.4 min (cwwk's rig_ct log, 2026-12-11/12). A function's is not yet
+# measured; its two-converge rig run has taken 5 to 45 min on CT 198.
+builder_revert_timeout_seconds: 2700
 # The functions the rig converges with --function, as "<function>:<deb12|deb13>"
 # (the Pis run Debian 12). Only a function proven by a probe run belongs here:
 # one the rig cannot carry would fail every attempt that touches it. A change
