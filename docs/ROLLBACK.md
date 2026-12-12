@@ -1,8 +1,9 @@
 # Rolling back a factory change
 
-**Status: proposed, 2026-12-06. None of it is built.** Each claim about how
-things work today cites the file it was read from. Everything else is a
-proposal and is labelled as one.
+**Status: proposed, 2026-12-06. Increment 1, the rig revert check (§ 3), is
+built and unit-tested, not yet proven live; the rest is not built.** Each claim
+about how things work today cites the file it was read from. Everything else
+is a proposal and is labelled as one.
 
 The factory takes a fault or a task all the way to a deploy command
 ([WORKBENCH.md](WORKBENCH.md), [AGENT_LXC.md](AGENT_LXC.md)). Nothing in it
@@ -118,19 +119,38 @@ The `state: absent` tasks are tombstones. They clash with **No dead code**
 (AGENTS.md:28) only until every host reports them `ok`. Then they are deleted,
 like any other cleanup.
 
-## 3. Flagging it before the merge (proposed)
+## 3. Flagging it before the merge
 
-**The rig revert check.** After `rig_loop.sh` passes, the builder runs one
-more fresh container:
+**The rig revert check (built 2026-12-06, not yet proven live).**
+`tests/rig_loop.sh --revert-check <base>` runs on one fresh container:
 
-1. Converge main as it was at the start of the attempt, then snapshot it (S0).
-2. Converge the attempt.
-3. Converge main again. This must report `failed=0`. Snapshot it again (S1).
+1. Converge `<base>` (main as it was at the start of the attempt, exported
+   with `git archive`, so the working tree is never touched). This must
+   report `failed=0`. Snapshot it (S0).
+2. Converge the attempt. Its result is reported, not required. Snapshot it,
+   and print S(change) − S0 as `change:` lines.
+3. Converge `<base>` again. This must report `failed=0`. Snapshot it again (S1).
 
-**S1 − S0 is what a revert leaves behind.** The snapshot covers crontabs,
-`/etc/cron.d`, enabled unit files, `dpkg-query -W`, and the path and sha256
-of every file under `/etc`, `/usr/local`, `/opt` and the infrastructure user's
-scripts directory. Logs and state files are left out.
+**S1 − S0 is what a revert leaves behind**, printed as `leave-behind:` lines
+(`added`, `changed` or `removed`, then the record). The snapshot
+(`tests/lib/rig_snapshot.sh`) holds the path and sha256 of every file, the
+target of every link, and every directory under `/etc`, `/usr/local`, `/opt`
+and `scripts_dir`. Enabled units are links under `/etc/systemd/system`, and
+`/etc/cron.d` is under `/etc`. On top of those: each user's crontab entries,
+keyed by their Ansible name, installed packages with versions, and failed
+units. Logs and state live outside those paths. Ansible's own `backup: true`
+copies are left out, because the revert makes them when it restores a file.
+A snapshot that lists no package fails the run, so it can never pass as a
+clean revert. The `change:` lines exist for the same reason: an empty
+leave-behind list is evidence only when they show the change was seen.
+
+**What the snapshot cannot see:** file mode and ownership; anything outside
+those paths (`/var/lib`, `/srv`, the rest of the home directory, Docker
+volumes, service data); running processes; a unit that is inactive without
+having failed; package changes between two converges that the change did not
+cause (an upgrade published mid-run would show up as noise).
+
+**Not built yet:** the builder running it, and the PR section below.
 
 The PR gains a `## Roll back` section, worked out by the harness like the
 deploy section and never written by the model. It holds:
@@ -179,9 +199,42 @@ both outcomes.
 4. **The remedy.** Add `state: absent` tombstones for (a) and (b) to the
    revert. Expect an empty list.
 
+**Live acceptance for increment 1: `tests/revert_check_acceptance.sh`.** It
+runs steps 1–4 on CT 199 from the workbench, on the base rig (`site.yml`, no
+`--function`). The fixtures are four throwaway commits in a temporary worktree,
+never on a branch. Each is one play appended to `site.yml`, limited to
+`testlxc`:
+
+| Commit | Contents |
+|---|---|
+| base | `rig-revert-probe.service` running `/bin/sleep infinity`, restarted (with a daemon-reload) whenever its file changes |
+| planted | base, with the unit's `ExecStart=/bin/false`; a cron entry `rig-revert-plant` for the infrastructure user; `/etc/rig-revert-plant.conf` |
+| control | base, with only the unit's `ExecStart=/bin/false` |
+| tombstones | base, plus `state: absent` for that cron entry and that file |
+
+The probe unit lives in the fixture, so the result depends on no real role's
+handlers: `audio_streaming`, for one, skips its unit restarts in a test
+environment (`roles/services/audio_streaming/handlers/main.yml`). The file is
+written with `copy: content:` instead of a template file. To the snapshot, both
+are just a file at a new path. It runs three checks and passes only if all hold:
+
+| Run | Expect |
+|---|---|
+| planted against base (`--keep`) | PASS; `leave-behind:` is exactly the cron entry and the file; `change:` shows the unit failed; `systemctl is-active` says `active` afterwards |
+| control against base | PASS; nothing left behind; `change:` shows the unit failed |
+| planted against tombstones | PASS; nothing left behind; `change:` shows the plants |
+
+Logs go to `~/revert-acceptance-<time>/`, redacted, ready to attach to the
+issue. Expect it to take an hour or more (nine `site.yml` converges; not
+measured).
+
 ---
 
 ## First increment: candidate Linear issue (not filed)
+
+**Built 2026-12-06 on `feat/rig-revert-check`**: `rig_loop.sh --revert-check`,
+`tests/lib/rig_snapshot.sh`, the stubbed unit test and the live acceptance
+script. The acceptance test below has **not** been run.
 
 **Title:** Rig: prove a revert returns a host to main (`rig_loop.sh --revert-check <base>`)
 

@@ -7,6 +7,7 @@
 #   tests/rig_loop.sh path/to/playbook.yml # any playbook, same loop
 #   tests/rig_loop.sh --keep               # leave the container up to poke at
 #   tests/rig_loop.sh --function homeassistant --deb12   # and deploy that role
+#   tests/rig_loop.sh --revert-check origin/main         # does a revert return the host?
 #
 # Why it exists, and why here: a cloud session can clone, edit and open a PR.
 # What it can never do is reach this LAN and prove a change converges on a real
@@ -35,6 +36,19 @@
 #   4. converge again; require changed=0
 #   5. destroy — always, on success, failure or Ctrl-C, unless --keep
 #
+# --revert-check <base> replaces steps 3 and 4 (docs/ROLLBACK.md § 3). It asks
+# what reverting this tree would leave on a host, before anyone has to:
+#   3a. converge <base> (main, as a commit, from a `git archive` of it);
+#       require failed=0, then snapshot the host (S0)
+#   3b. converge this tree; its result is reported, not required. Snapshot,
+#       and print what it changed as `change:` lines: an empty leave-behind
+#       list is evidence only when this one shows the change was seen
+#   3c. converge <base> again, and snapshot the host (S1)
+#   4.  print S1 - S0 as `leave-behind:` lines (tests/lib/rig_snapshot.sh
+#       says what a snapshot holds and what it cannot see)
+# A PASS means <base> converged again with failed=0. The list does not fail
+# the run: some changes are one-way on purpose, and that is a review call.
+#
 # Exit 0 only when every step passed AND the container was destroyed.
 
 set -eu
@@ -54,13 +68,14 @@ VMID=199
 HOST=testlxc
 KEEP=0
 FUNCTION=""
+REVERT_BASE=""
 PLAYBOOK="$REPO/ansible/playbooks/site.yml"
 
 say()  { printf '\n\033[0;32m==>\033[0m %s\n' "$1"; }
 warn() { printf '\033[0;33mwarn:\033[0m %s\n' "$1" >&2; }
 die()  { printf '\033[0;31merror:\033[0m %s\n' "$1" >&2; exit 1; }
 
-usage() { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -69,6 +84,9 @@ while [ $# -gt 0 ]; do
         --function)
             [ $# -ge 2 ] || { warn "--function needs a name"; usage 1; }
             FUNCTION=$2; shift ;;
+        --revert-check)
+            [ $# -ge 2 ] || { warn "--revert-check needs a base commit"; usage 1; }
+            REVERT_BASE=$2; shift ;;
         -h|--help) usage 0 ;;
         -*) warn "unknown option: $1"; usage 1 ;;
         *)  PLAYBOOK="$1" ;;
@@ -87,6 +105,19 @@ if [ -n "$FUNCTION" ]; then
         die "--function '$FUNCTION': no group_vars/$FUNCTION.yml and no roles/services/$FUNCTION"
 fi
 PLAYBOOK=$(cd "$(dirname "$PLAYBOOK")" && pwd)/$(basename "$PLAYBOOK")
+# --revert-check: <base> must name a commit, and the playbook must sit in the
+# repo so that <base> has its own copy of it. Checked before the lock, so a
+# typo touches no container.
+BASE_SHA=""
+PLAYBOOK_REL=""
+if [ -n "$REVERT_BASE" ]; then
+    BASE_SHA=$(git -C "$REPO" rev-parse --verify --quiet "$REVERT_BASE^{commit}") ||
+        die "--revert-check '$REVERT_BASE': not a commit in $REPO"
+    case "$PLAYBOOK" in
+        "$REPO"/*) PLAYBOOK_REL=${PLAYBOOK#"$REPO"/} ;;
+        *) die "--revert-check: $PLAYBOOK is outside $REPO, so '$REVERT_BASE' has no copy of it" ;;
+    esac
+fi
 [ -r "$RIG_KEY" ] || die "no $RIG_KEY — this runs on the workbench, as the agent account (see docs/WORKBENCH.md)"
 command -v ansible-playbook >/dev/null 2>&1 || die "ansible-playbook not on PATH — converge the workbench role"
 
@@ -104,20 +135,26 @@ RUN_DIR=$(mktemp -d /tmp/rig.XXXXXX)
 # inventory_dir (where services.yml and the vault lookup look) is the copy.
 # The copy sits beside inventory_test, at the same depth: roles reach repo
 # files as {{ inventory_dir }}/../../scripts/..., which from /tmp is nothing.
-# .gitignore covers it; cleanup removes it.
-EXTRA_VARS=""
-INV_DIR=""
-if [ -n "$FUNCTION" ]; then
-    INV_DIR=$(mktemp -d "$REPO/ansible/.rig_inventory.XXXXXX")
-    mkdir -p "$INV_DIR/group_vars"
-    cp "$INVENTORY" "$INV_DIR/hosts.yml"
+# .gitignore covers it; cleanup removes it. Made per tree (<tree> is the repo,
+# or --revert-check's copy of <base>), so each converge gets its own tree's
+# group_vars. Prints the copy's directory.
+function_inventory() {
+    _inv=$(mktemp -d "$1/ansible/.rig_inventory.XXXXXX")
+    mkdir -p "$_inv/group_vars"
+    cp "$1/ansible/inventory_test/hosts.yml" "$_inv/hosts.yml"
     # -L: group_vars/all/main.yml is a relative symlink to the fleet's, which
     # would dangle in the copy, leave infrastructure_user (so ansible_user)
     # undefined, and fail every connection.
-    cp -RL "$REPO/ansible/inventory_test/group_vars/all" "$INV_DIR/group_vars/all"
-    if [ -f "$REPO/ansible/inventory/group_vars/$FUNCTION.yml" ]; then
-        cp "$REPO/ansible/inventory/group_vars/$FUNCTION.yml" "$INV_DIR/group_vars/"
+    cp -RL "$1/ansible/inventory_test/group_vars/all" "$_inv/group_vars/all"
+    if [ -f "$1/ansible/inventory/group_vars/$FUNCTION.yml" ]; then
+        cp "$1/ansible/inventory/group_vars/$FUNCTION.yml" "$_inv/group_vars/"
     fi
+    echo "$_inv"
+}
+EXTRA_VARS=""
+INV_DIR=""
+if [ -n "$FUNCTION" ]; then
+    INV_DIR=$(function_inventory "$REPO")
     INVENTORY="$INV_DIR/hosts.yml"
     # Extra vars beat the inventory's host-level `primary_function: test`.
     EXTRA_VARS="primary_function=$FUNCTION"
@@ -131,6 +168,7 @@ rig() {
 }
 
 DESTROYED=0
+VERDICT=""
 cleanup() {
     rc=$?
     trap - EXIT INT TERM
@@ -148,7 +186,7 @@ cleanup() {
     [ -z "$INV_DIR" ] || rm -rf "${INV_DIR:?}"
     rmdir "$LOCK" 2>/dev/null || true
     if [ "$rc" -eq 0 ]; then
-        say "PASS — $HOST converged from fresh${FUNCTION:+ with the $FUNCTION role} and reported changed=0 on the second run$([ "$DESTROYED" = 1 ] && echo '; container destroyed')"
+        say "PASS — ${VERDICT:-$HOST converged from fresh${FUNCTION:+ with the $FUNCTION role} and reported changed=0 on the second run}$([ "$DESTROYED" = 1 ] && echo '; container destroyed')"
     else
         printf '\n\033[0;31m==> FAIL\033[0m (exit %s)%s\n' "$rc" \
             "$([ "$DESTROYED" = 1 ] && echo ' — container destroyed')" >&2
@@ -180,6 +218,25 @@ cd "$REPO"
 ssh_args_for() {
     echo "-o ControlMaster=auto -o ControlPersist=60s -o ControlPath=$RUN_DIR/cm-$1-%C"
 }
+
+# --revert-check: <base> as a tree of its own, from git rather than a checkout,
+# so the repo's working tree and index are never touched. It carries its own
+# ansible.cfg, roles, inventory_test and group_vars; only the vault password
+# script comes from here, and it decrypts nothing either way.
+BASE_DIR=""
+BASE_INVENTORY=""
+if [ -n "$BASE_SHA" ]; then
+    BASE_DIR="$RUN_DIR/base"
+    mkdir "$BASE_DIR"
+    git -C "$REPO" archive --format=tar -o "$RUN_DIR/base.tar" "$BASE_SHA" ||
+        die "could not export $REVERT_BASE"
+    tar -xf "$RUN_DIR/base.tar" -C "$BASE_DIR" || die "could not unpack $REVERT_BASE"
+    [ -f "$BASE_DIR/$PLAYBOOK_REL" ] || die "$REVERT_BASE has no $PLAYBOOK_REL"
+    BASE_INVENTORY="$BASE_DIR/ansible/inventory_test/hosts.yml"
+    if [ -n "$FUNCTION" ]; then
+        BASE_INVENTORY="$(function_inventory "$BASE_DIR")/hosts.yml"
+    fi
+fi
 
 # ------------------------------------------------------------------
 say "Fresh CT $VMID ($HOST): destroy, then create"
@@ -225,17 +282,22 @@ esac
 say "$IP is $_name"
 
 # ------------------------------------------------------------------
-# Runs the playbook, streaming its output, and leaves the exit code and the
-# recap line for $HOST behind. POSIX sh has no pipefail, so the exit code is
-# carried out of the pipe in a file — and captured with `||`, because the
-# brace group inherits `set -e` and would otherwise exit before recording it.
+# converge <pass> [<tree> <inventory> <playbook>] runs the playbook from
+# <tree> (default: this repo), so that tree's ansible.cfg and roles apply,
+# streaming its output, and leaves the exit code and the recap line for $HOST
+# behind. POSIX sh has no pipefail, so the exit code is carried out of the
+# pipe in a file — and captured with `||`, because the brace group inherits
+# `set -e` and would otherwise exit before recording it.
 converge() {
     _pass=$1
+    _tree=${2:-$REPO}
+    _inv=${3:-$INVENTORY}
+    _pb=${4:-$PLAYBOOK}
     _log="$RUN_DIR/converge-$_pass.log"
-    say "Converge $_pass: $(basename "$PLAYBOOK") -> $HOST"
+    say "Converge $_pass: $(basename "$_pb")${2:+ from $_tree} -> $HOST"
     { _rc=0
-      ANSIBLE_SSH_ARGS="$(ssh_args_for "$_pass")" \
-          ansible-playbook -i "$INVENTORY" --limit "$HOST" ${EXTRA_VARS:+-e "$EXTRA_VARS"} "$PLAYBOOK" || _rc=$?
+      ( cd "$_tree" && ANSIBLE_SSH_ARGS="$(ssh_args_for "$_pass")" \
+          ansible-playbook -i "$_inv" --limit "$HOST" ${EXTRA_VARS:+-e "$EXTRA_VARS"} "$_pb" ) || _rc=$?
       echo "$_rc" > "$RUN_DIR/rc-$_pass"; } 2>&1 | tee "$_log"
     RC=$(cat "$RUN_DIR/rc-$_pass")
     # No recap line is a failure, not a pass: a syntax error, or a playbook
@@ -247,14 +309,86 @@ recap_val() {
     printf '%s\n' "$RECAP" | sed -n "s/.*[[:space:]]$1=\([0-9][0-9]*\).*/\1/p"
 }
 
-check_pass() {
-    [ -n "$RECAP" ] || die "converge $1: no PLAY RECAP line for $HOST (exit $RC)"
+# Why the last converge failed, or nothing when it passed.
+converge_failure() {
+    if [ -z "$RECAP" ]; then
+        echo "no PLAY RECAP line for $HOST (exit $RC)"
+        return 0
+    fi
     _failed=$(recap_val failed)
     _unreach=$(recap_val unreachable)
     if [ "$RC" -ne 0 ] || [ "${_failed:-x}" != 0 ] || [ "${_unreach:-x}" != 0 ]; then
-        die "converge $1 failed: exit $RC, failed=${_failed:-?}, unreachable=${_unreach:-?}"
+        echo "exit $RC, failed=${_failed:-?}, unreachable=${_unreach:-?}"
     fi
 }
+
+check_pass() {
+    _why=$(converge_failure)
+    [ -z "$_why" ] || die "converge $1 failed: $_why"
+}
+
+# snapshot <n>: tests/lib/rig_snapshot.sh run on $HOST as root, fetched to
+# $RUN_DIR/snapshot-<n>. scripts_dir is left for Ansible to fill in from the
+# inventory, so it is the path the roles deployed to. The output is written
+# under /root, which the snapshot does not read.
+snapshot() {
+    _remote=/root/rig_snapshot.$1
+    say "Snapshot $1 of $HOST"
+    if ANSIBLE_SSH_ARGS="$(ssh_args_for "snap$1")" ansible "$HOST" -i "$INVENTORY" -b \
+            -m ansible.builtin.script -a "$REPO/tests/lib/rig_snapshot.sh take $_remote {{ scripts_dir }}" \
+            > "$RUN_DIR/snapshot-$1.log" 2>&1 &&
+        ANSIBLE_SSH_ARGS="$(ssh_args_for "snap$1")" ansible "$HOST" -i "$INVENTORY" -b \
+            -m ansible.builtin.fetch -a "src=$_remote dest=$RUN_DIR/snapshot-$1 flat=true" \
+            >> "$RUN_DIR/snapshot-$1.log" 2>&1 &&
+        [ -s "$RUN_DIR/snapshot-$1" ]; then
+        return 0
+    fi
+    grep -v '^[[:space:]]*$' "$RUN_DIR/snapshot-$1.log" | tail -5 >&2 || true
+    return 1
+}
+
+if [ -n "$BASE_SHA" ]; then
+    _base="$REVERT_BASE ($(printf '%s' "$BASE_SHA" | cut -c1-7))"
+    # <base> must converge a fresh host on its own: otherwise there is no
+    # state to return to, and nothing to compare against.
+    converge base-1 "$BASE_DIR" "$BASE_INVENTORY" "$BASE_DIR/$PLAYBOOK_REL"
+    check_pass "base-1 ($_base)"
+    snapshot 0 || die "snapshot 0 failed (above)"
+
+    converge change
+    _why=$(converge_failure)
+    [ -z "$_why" ] ||
+        warn "converge change failed ($_why). Reported, not required: the question is whether $_base comes back"
+    # What the change did to the host, as the snapshot sees it. An empty
+    # leave-behind list means something only when this one shows the change.
+    if snapshot change &&
+        sh "$REPO/tests/lib/rig_snapshot.sh" diff "$RUN_DIR/snapshot-0" "$RUN_DIR/snapshot-change" \
+            > "$RUN_DIR/footprint"; then
+        say "The change did, as the snapshot sees it ($(wc -l < "$RUN_DIR/footprint" | tr -d ' ') lines):"
+        sed 's/^/change: /' "$RUN_DIR/footprint"
+    else
+        warn "no snapshot after the change; carrying on to the revert"
+    fi
+
+    converge base-2 "$BASE_DIR" "$BASE_INVENTORY" "$BASE_DIR/$PLAYBOOK_REL"
+    _back=$(converge_failure)
+    snapshot 1 || die "${_back:+$_base did not converge again ($_back), and }snapshot 1 failed (above)"
+
+    sh "$REPO/tests/lib/rig_snapshot.sh" diff "$RUN_DIR/snapshot-0" "$RUN_DIR/snapshot-1" \
+        > "$RUN_DIR/leave_behind" || die "could not compare the two snapshots"
+    _n=$(wc -l < "$RUN_DIR/leave_behind" | tr -d ' ')
+    if [ "$_n" -eq 0 ]; then
+        _left="the revert leaves nothing behind"
+        say "Converging $_base again restored everything the snapshot covers"
+    else
+        _left="the revert leaves $_n things behind (the leave-behind: lines above)"
+        say "Converging $_base again did not undo:"
+        sed 's/^/leave-behind: /' "$RUN_DIR/leave_behind"
+    fi
+    [ -z "$_back" ] || die "$_base did not converge again after the change: $_back"
+    VERDICT="$_base converged again with failed=0 after the change; $_left"
+    exit 0
+fi
 
 converge 1
 check_pass 1
