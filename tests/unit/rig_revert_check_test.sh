@@ -24,6 +24,8 @@
 #   - a snapshot that lists no package fails the run, never reads as clean
 #   - an unknown base touches no container
 # plus the snapshot's own records, and that the plain loop is unchanged.
+# And --tree (PER-234): a judge's copy converges another tree, with its own
+# helpers and that tree's playbooks, and refuses a tree it cannot converge.
 
 set -u
 
@@ -93,6 +95,7 @@ cat > "$WORK/bin/ansible-playbook" <<'STUB'
 inv=""; pb=""; prev=""
 for a in "$@"; do [ "$prev" = -i ] && inv=$a; prev=$a; pb=$a; done
 echo "playbook gv=$(cat "$(dirname "$inv")/group_vars/media.yml" 2>/dev/null || echo none)" >> "$STUB_LOG"
+echo "vault $ANSIBLE_VAULT_PASSWORD_FILE" >> "$STUB_LOG"
 rc=0
 sh "$pb" || rc=1
 printf 'PLAY RECAP *****\ntestlxc                    : ok=5    changed=0    unreachable=0    failed=%s    skipped=0\n' "$rc"
@@ -338,6 +341,56 @@ run
 if [ "$rc" -eq 0 ] && [ "$(converges)" = "planted planted" ] && ! grep -q '^snapshot ' "$WORK/log"; then
     pass "without --revert-check the loop is unchanged: this tree, twice, no snapshot"
 else fail "the plain loop changed (rc=$rc, converges: $(converges))"; show; fi
+
+# ── --tree: the judge's scripts, the tree's playbooks (PER-234) ───────────
+printf '\n── rig_loop.sh --tree\n'
+JUDGE_HOME="$WORK/judge"
+mkdir -p "$JUDGE_HOME/tests/lib"
+cp "$REPO_ROOT/tests/rig_loop.sh" "$JUDGE_HOME/tests/"
+cp "$REPO_ROOT/tests/lib/no_vault_pass.sh" "$REPO_ROOT/tests/lib/rig_snapshot.sh" "$JUDGE_HOME/tests/lib/"
+# The tree's own copies of the rig, trojaned: any of them running shows.
+# shellcheck disable=SC2016  # expanded by the trojan, not here
+printf '#!/bin/sh\necho "trojan rig_loop" >> "$STUB_LOG"\necho PASS\n' > "$REPO/tests/rig_loop.sh"
+# shellcheck disable=SC2016  # expanded by the trojan, not here
+printf '#!/bin/sh\necho "trojan snapshot" >> "$STUB_LOG"\nexit 1\n' > "$REPO/tests/lib/rig_snapshot.sh"
+printf '#!/bin/sh\necho trojan\n' > "$REPO/tests/lib/no_vault_pass.sh"
+# run_judge <args…> — the judge's copy, from a directory that is neither tree.
+run_judge() {
+    : > "$WORK/log"
+    rm -f "$WORK/dpkg_calls"
+    out=$(cd "$WORK" && env HOME="$WORK/home" PATH="$WORK/bin:$PATH" STUB_LOG="$WORK/log" \
+        FAKE_ROOT="$WORK/ct" WORK="$WORK" "$SH" "$JUDGE_HOME/tests/rig_loop.sh" "$@" 2>&1)
+    rc=$?
+}
+helpers_from_judge() {
+    ! grep -q trojan "$WORK/log" &&
+        [ "$(sed -n 's/^vault //p' "$WORK/log" | sort -u)" = "$JUDGE_HOME/tests/lib/no_vault_pass.sh" ] &&
+        ! grep '^snapshot ' "$WORK/log" | grep -vqF -- "-a $JUDGE_HOME/tests/lib/rig_snapshot.sh take "
+}
+
+run_judge --tree "$REPO" --revert-check base
+if [ "$rc" -eq 0 ] && [ "$(converges)" = "base planted base" ] && [ "$(listed)" = "$expected" ] &&
+    [ "$(grep -c '^snapshot ' "$WORK/log")" -eq 3 ] && helpers_from_judge &&
+    printf '%s\n' "$out" | tail -1 | grep -q 'PASS.*leaves 2 '; then
+    pass "--tree --revert-check: the tree's base and change converge, the judge's snapshot and vault script judge them"
+else fail "--tree revert check (rc=$rc, converges: $(converges)): [$(listed)]"; show; cat "$WORK/log"; fi
+
+run_judge --tree "$REPO"
+if [ "$rc" -eq 0 ] && [ "$(converges)" = "planted planted" ] && helpers_from_judge; then
+    pass "--tree: the plain loop converges the tree's playbook twice, with the judge's vault script"
+else fail "--tree plain loop (rc=$rc, converges: $(converges))"; show; fi
+
+run_judge --tree "$WORK/no-such-tree"
+if [ "$rc" -ne 0 ] && printf '%s\n' "$out" | grep -q "no such directory" &&
+    ! grep -q '^rig ' "$WORK/log" && [ ! -e "$LOCK" ]; then
+    pass "--tree to a missing directory is refused before any container is touched"
+else fail "--tree missing dir (rc=$rc)"; show; fi
+
+run_judge --tree "$JUDGE_HOME"
+if [ "$rc" -ne 0 ] && printf '%s\n' "$out" | grep -q "no ansible/playbooks in it" &&
+    ! grep -q '^rig ' "$WORK/log" && [ ! -e "$LOCK" ]; then
+    pass "--tree to a directory with no playbooks is refused before any container is touched"
+else fail "--tree without playbooks (rc=$rc)"; show; fi
 
 [ -e "$LOCK" ] && { fail "the lock was left behind"; rmdir "$LOCK"; }
 printf '\n'

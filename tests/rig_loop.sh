@@ -8,6 +8,7 @@
 #   tests/rig_loop.sh --keep               # leave the container up to poke at
 #   tests/rig_loop.sh --function homeassistant --deb12   # and deploy that role
 #   tests/rig_loop.sh --revert-check origin/main         # does a revert return the host?
+#   tests/rig_loop.sh --tree <dir>         # converge that tree, judged by this rig
 #
 # Why it exists, and why here: a cloud session can clone, edit and open a PR.
 # What it can never do is reach this LAN and prove a change converges on a real
@@ -49,12 +50,24 @@
 # A PASS means <base> converged again with failed=0. The list does not fail
 # the run: some changes are one-way on purpose, and that is a review call.
 #
+# --tree <dir> converges <dir> instead of the tree this script sits in: its
+# playbooks, roles, inventories, ansible.cfg and git history. The rig's own
+# scripts (this file, tests/lib/rig_snapshot.sh, tests/lib/no_vault_pass.sh)
+# still come from beside this file. That split is what the builder relies on:
+# it runs main's copy of the rig against an attempt's worktree, so an attempt
+# cannot edit the scripts that judge it (PER-234). The builder copies exactly
+# those three files from main (RIG_JUDGE_FILES in fleet_builder_run.sh.j2): a
+# new file this script reads goes on that list, or the builder's rig fails.
+#
 # Exit 0 only when every step passed AND the container was destroyed.
 
 set -eu
 
-REPO=$(cd "$(dirname "$0")/.." && pwd)
-INVENTORY="$REPO/ansible/inventory_test/hosts.yml"
+# RIG_HOME: the judge, where this script and its helpers live. REPO: the tree
+# it converges, the same one unless --tree names another.
+RIG_HOME=$(cd "$(dirname "$0")/.." && pwd)
+REPO=$RIG_HOME
+TREE=""
 
 # The hypervisor, by address: the workbench has no mDNS resolver.
 HYPERVISOR=10.30.40.51
@@ -69,13 +82,13 @@ HOST=testlxc
 KEEP=0
 FUNCTION=""
 REVERT_BASE=""
-PLAYBOOK="$REPO/ansible/playbooks/site.yml"
+PLAYBOOK=""
 
 say()  { printf '\n\033[0;32m==>\033[0m %s\n' "$1"; }
 warn() { printf '\033[0;33mwarn:\033[0m %s\n' "$1" >&2; }
 die()  { printf '\033[0;31merror:\033[0m %s\n' "$1" >&2; exit 1; }
 
-usage() { sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -87,6 +100,9 @@ while [ $# -gt 0 ]; do
         --revert-check)
             [ $# -ge 2 ] || { warn "--revert-check needs a base commit"; usage 1; }
             REVERT_BASE=$2; shift ;;
+        --tree)
+            [ $# -ge 2 ] || { warn "--tree needs a directory"; usage 1; }
+            TREE=$2; shift ;;
         -h|--help) usage 0 ;;
         -*) warn "unknown option: $1"; usage 1 ;;
         *)  PLAYBOOK="$1" ;;
@@ -94,6 +110,12 @@ while [ $# -gt 0 ]; do
     shift
 done
 
+if [ -n "$TREE" ]; then
+    REPO=$(cd "$TREE" 2>/dev/null && pwd) || die "--tree '$TREE': no such directory"
+    [ -d "$REPO/ansible/playbooks" ] || die "--tree '$TREE': no ansible/playbooks in it"
+fi
+INVENTORY="$REPO/ansible/inventory_test/hosts.yml"
+PLAYBOOK=${PLAYBOOK:-"$REPO/ansible/playbooks/site.yml"}
 [ -f "$PLAYBOOK" ] || die "no such playbook: $PLAYBOOK"
 if [ -n "$FUNCTION" ]; then
     # The name becomes a path and an extra var: letters, digits, _ only.
@@ -205,7 +227,7 @@ trap 'exit 143' TERM
 #   * an in-memory fact cache — ansible.cfg caches facts for an hour, and a
 #     recreated container would otherwise inherit its predecessor's
 #   * no retry files
-export ANSIBLE_VAULT_PASSWORD_FILE="$REPO/tests/lib/no_vault_pass.sh"
+export ANSIBLE_VAULT_PASSWORD_FILE="$RIG_HOME/tests/lib/no_vault_pass.sh"
 export ANSIBLE_CACHE_PLUGIN=memory
 export ANSIBLE_RETRY_FILES_ENABLED=false
 cd "$REPO"
@@ -335,7 +357,7 @@ snapshot() {
     _remote=/root/rig_snapshot.$1
     say "Snapshot $1 of $HOST"
     if ANSIBLE_SSH_ARGS="$(ssh_args_for "snap$1")" ansible "$HOST" -i "$INVENTORY" -b \
-            -m ansible.builtin.script -a "$REPO/tests/lib/rig_snapshot.sh take $_remote {{ scripts_dir }}" \
+            -m ansible.builtin.script -a "$RIG_HOME/tests/lib/rig_snapshot.sh take $_remote {{ scripts_dir }}" \
             > "$RUN_DIR/snapshot-$1.log" 2>&1 &&
         ANSIBLE_SSH_ARGS="$(ssh_args_for "snap$1")" ansible "$HOST" -i "$INVENTORY" -b \
             -m ansible.builtin.fetch -a "src=$_remote dest=$RUN_DIR/snapshot-$1 flat=true" \
@@ -362,7 +384,7 @@ if [ -n "$BASE_SHA" ]; then
     # What the change did to the host, as the snapshot sees it. An empty
     # leave-behind list means something only when this one shows the change.
     if snapshot change &&
-        sh "$REPO/tests/lib/rig_snapshot.sh" diff "$RUN_DIR/snapshot-0" "$RUN_DIR/snapshot-change" \
+        sh "$RIG_HOME/tests/lib/rig_snapshot.sh" diff "$RUN_DIR/snapshot-0" "$RUN_DIR/snapshot-change" \
             > "$RUN_DIR/footprint"; then
         say "The change did, as the snapshot sees it ($(wc -l < "$RUN_DIR/footprint" | tr -d ' ') lines):"
         sed 's/^/change: /' "$RUN_DIR/footprint"
@@ -374,7 +396,7 @@ if [ -n "$BASE_SHA" ]; then
     _back=$(converge_failure)
     snapshot 1 || die "${_back:+$_base did not converge again ($_back), and }snapshot 1 failed (above)"
 
-    sh "$REPO/tests/lib/rig_snapshot.sh" diff "$RUN_DIR/snapshot-0" "$RUN_DIR/snapshot-1" \
+    sh "$RIG_HOME/tests/lib/rig_snapshot.sh" diff "$RUN_DIR/snapshot-0" "$RUN_DIR/snapshot-1" \
         > "$RUN_DIR/leave_behind" || die "could not compare the two snapshots"
     _n=$(wc -l < "$RUN_DIR/leave_behind" | tr -d ' ')
     if [ "$_n" -eq 0 ]; then
