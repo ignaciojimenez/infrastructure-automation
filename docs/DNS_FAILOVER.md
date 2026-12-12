@@ -160,14 +160,16 @@ keep the house on Cloudflare.
 
 ### Phase 0: a failed switch reaches Slack (zero DNS impact)
 
-Run before step 4 of the setup, while no forwarder exists:
+The API refuses the switch because the credential is unreadable, so Unbound
+cannot change.
 
-1. `touch ~/.config/dns_failover_simulate_outage`
-2. Within ~3 minutes, **expect** `#home-alerts`: *🧪 SIMULATED … 🚨 DNS FAILOVER
-   FAILED … no forwarder for 1.1.1.1 … Run: monitor_dns_failover.sh --provision*.
-   Nothing changed in Unbound: the switch fails at the lookup.
-3. `rm ~/.config/dns_failover_simulate_outage`. **Expect** *✅ a Mullvad resolver
-   answers again*.
+1. `chmod 000 ~/.config/opnsense_failover_api.creds; touch ~/.config/dns_failover_simulate_outage`
+2. On the third simulated minute, **expect** `#home-alerts`: *🧪 SIMULATED … 🚨 DNS
+   FAILOVER FAILED … enabling the 1.1.1.1 forwarder failed*. `dot.conf` is
+   unchanged.
+3. `chmod 600 ~/.config/opnsense_failover_api.creds`. Keep the flag: the next
+   minute's retry succeeds, and that is step 3 of Phase 1. The *ACTIVE* message
+   replaces the failed alert; no separate resolve is sent.
 
 ### Phase 1: a real switch, tunnels untouched (a restart blip only)
 
@@ -179,8 +181,9 @@ Run before step 4 of the setup, while no forwarder exists:
    - `sudo grep forward-addr /var/unbound/etc/dot.conf` lists `1.1.1.1@53`
      next to the four Mullvad addresses;
    - laptop `dig` still answers.
-4. **The GUI-change test:** in the GUI, edit the ES1 forwarder's description
-   (append ` PER-217`) and *Apply*.
+4. **The GUI-change test:** edit the ES1 forwarder's description (append
+   ` PER-217`), in the GUI or through the API's `set_forward/<uuid>`, which is
+   what the GUI calls.
 5. `rm ~/.config/dns_failover_simulate_outage`. Within ~4 minutes, **expect**
    *✅ DNS RECOVERED*, `--status` `ARMED`, `1.1.1.1` gone from `dot.conf`, **and
    the ES1 description edit still there**. Then revert the description.
@@ -211,7 +214,28 @@ answer latencies on PER-217.
 
 ---
 
-## What was verified, and what was not (2026-12-06)
+## What was verified, and what was not
+
+**Supervised test, 2026-12-11 (Phases 0 and 1 passed):**
+
+| Time (CET) | What happened |
+|---|---|
+| 23:35:45 | Credential set to 000; simulate flag on |
+| 23:38:00 | Third failing minute: the switch failed on the credential. *🧪 SIMULATED 🚨 DNS FAILOVER FAILED* reached `#home-alerts` (HTTP 200). Unbound untouched |
+| 23:38:20 | Credential restored to 600 |
+| 23:39:02 | The 1.1.1.1 forwarder was enabled. `dot.conf` listed `1.1.1.1@53` next to the four Mullvad addresses, Unbound answered (82 ms), the laptop resolved, *⚠️ DNS FAILOVER ACTIVE* was sent, and `--status` showed `ACTIVE` |
+| ~23:39:30 | ES1 description changed through `set_forward` (HTTP 200) |
+| 23:39:54 | Flag removed |
+| 23:42:02 | Third healthy minute: switched back. *✅ DNS RECOVERED* was sent, `dot.conf` was back to Mullvad only, `--status` showed `ARMED`, and no alerts were open. **The ES1 edit made during the outage survived**, as did two LaLiga forwarders added after provisioning |
+
+The reply shapes of `search_forward`, `toggle_forward`, `set_forward` and
+`reconfigure` on 26.7.9_3 are now verified by this run.
+
+Phase 2 (real Mullvad DNS outage) has not been run. It is the only check that
+Unbound answers through `1.1.1.1` while the four Mullvad forwarders are
+actually dead, and that Slack is reachable with the tunnels down.
+
+**Setup, 2026-12-06:**
 
 - **Measured on the box, read-only:** the permissions above. `configctl` works
   for `choco` on any action without `allowed_groups` (`configd.socket` is 0666;
@@ -222,8 +246,6 @@ answer latencies on PER-217.
 - **Unit-tested against stubs:** every row of the tables above. Mutants that
   drop the page, clobber a GUI change, drop the crash trap, put the secret on
   argv, or honour a stale simulate flag are each caught.
-- **Not yet verified (the supervised test settles them):** the exact reply
-  shapes of `search_forward` (`rows[].server/description/enabled`) and
-  `reconfigure` (`status: ok`) on this firmware. `--status` after setup checks
-  the first. Also: Unbound's behaviour with four dead forwarders and one live
-  one, and whether Slack is reached over the WAN while the tunnels are down.
+- **Settled by the 2026-12-11 test:** the API reply shapes. **Still open
+  (Phase 2):** Unbound's behaviour with four dead forwarders and one live one,
+  and whether Slack is reached over the WAN while the tunnels are down.
