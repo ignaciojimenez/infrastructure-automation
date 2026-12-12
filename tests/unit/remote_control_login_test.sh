@@ -38,6 +38,21 @@ run_check() {
         CLAUDE_RC_LOGIN_EXPIRY="$WORK/expiry" sh "$WORK/check.sh")
     rc=$?
 }
+# The fix it prints works when pasted on the laptop (PER-238): a terminal for
+# the pasted code, and the absolute path, since a non-interactive ssh never
+# puts ~/.local/bin on PATH.
+check_fix() {
+    if printf '%s' "$out" | grep -qF 'run: ssh -t builder@'; then
+        pass "$1: the fix uses ssh -t"
+    else
+        fail "$1: no 'ssh -t' in: $out"
+    fi
+    if printf '%s' "$out" | grep -qF "'/home/builder/.local/bin/claude auth login'"; then
+        pass "$1: the fix runs claude by its absolute path"
+    else
+        fail "$1: no '/home/builder/.local/bin/claude auth login' in: $out"
+    fi
+}
 
 printf '\n── Marker present: the login is named, even with tmux and claude running\n'
 : > "$WORK/marker"
@@ -48,6 +63,7 @@ if [ "$rc" -eq 1 ] && printf '%s' "$out" | grep -q 'claude.ai login missing for 
 else
     fail "marker: rc=$rc out=$out"
 fi
+check_fix "the login-missing message"
 
 printf '\n── Marker absent, login ends in 30 days: OK, with the end date\n'
 run_check
@@ -77,6 +93,7 @@ if [ "$rc" -eq 1 ] && printf '%s' "$out" | grep -q 'login for builder ends in 5 
 else
     fail "5 days: rc=$rc out=$out"
 fi
+check_fix "the ends-in-5-days warning"
 
 expiry "$NOW" $((NOW + 10 * DAY - 3600)) x
 run_check
