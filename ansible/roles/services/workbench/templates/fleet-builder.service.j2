@@ -18,7 +18,9 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 ExecStart={{ builder_lib_dir }}/entry.sh
-# The model run, the unit tests and two rig converges, with room to spare.
-TimeoutStartSec={{ builder_claude_timeout_seconds + builder_rig_timeout_seconds + 900 }}
+# The model run, the unit tests, the rig and the revert checks, with room to
+# spare. The revert checks stop at their own budget, so they cannot be what
+# trips this.
+TimeoutStartSec={{ builder_claude_timeout_seconds + builder_rig_timeout_seconds + builder_revert_timeout_seconds + 900 }}
 StandardOutput=append:{{ builder_log }}
 StandardError=append:{{ builder_log }}
