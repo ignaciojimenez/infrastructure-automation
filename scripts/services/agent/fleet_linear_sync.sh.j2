@@ -68,6 +68,12 @@ PULLS_URL="{{ agent_builder_pulls_url }}"
 BUILDER_LOGIN="{{ agent_builder_login }}"
 BUILDER_REPO="{{ agent_builder_repo }}"
 MERGED_GRACE_SECONDS=$(( {{ agent_builder_merged_grace_hours }} * 3600 ))
+# A builder PR merged this recently, before a new fault on a host it deploys
+# to, is named on that fault's issue (ROLLBACK.md § 1).
+SUSPECT_WINDOW_SECONDS=$(( {{ agent_builder_suspect_window_hours }} * 3600 ))
+# "<tag>:<host>[,<host>…] …": the hosts deploy_monitoring.yml --tags <tag>
+# reaches. A tag not listed is read as every host.
+MONITORING_TAG_HOSTS="{{ agent_builder_monitoring_tag_hosts }}"
 STALE_AFTER_SECONDS={{ agent_linear_stale_after_seconds }}
 # What an open issue needs from Ignacio: one label of the needs group, which
 # Linear makes single-select. See "Needs you" below.
@@ -109,6 +115,11 @@ incident_key() {
 
 is_number() {
     case "${1:-}" in ''|*[!0-9]*) return 1 ;; esac
+}
+
+# after_txt <seconds> — "3h", or "<1h".
+after_txt() {
+    if [ "$1" -lt 3600 ]; then printf '<1h'; else printf '%sh' "$(($1 / 3600))"; fi
 }
 
 # fails_since <key> <epoch> — the fault still fails after <epoch>. A sweep
@@ -666,6 +677,121 @@ if [ "$pulls_ok" = 1 ]; then
     done < "$WORK/linear"
 fi
 
+# ── A new fault after a builder merge: name the suspect, once ────────────
+#
+# A fix that breaks something else files as an unrelated fault (ROLLBACK.md
+# § 1). So an open issue whose fault is present gets one comment naming every
+# builder PR that merged in the last SUSPECT_WINDOW_SECONDS, before the fault
+# first appeared, and whose "Deploy, then check" block reaches its host: a
+# services.yml --limit naming it, or deploy_monitoring.yml, which reaches every
+# host (with --tags, the hosts of that tag's play). Not a suspect: a hand-back
+# (it changes nothing), a PR whose block names no host, a fix for this very key
+# (its branch belongs to an issue this key has had, or its block says it fixes
+# the key: that is "did not hold", above), and anything merged after the fault
+# was first seen. Every suspect is named, newest first: merges land in batches
+# (PRs #60 and #62 merged in the same second), and picking one would be a
+# guess. It says merged, not deployed: nothing records deploys.
+#
+# The block is the harness's own output: fleet_builder_run.sh writes it after
+# the model's summary and the Tier 2 plan, so only the LAST such heading in the
+# body is read, up to the next heading or the closing "---", and only its lines
+# that start with ansible-playbook. A command the model quoted in its summary
+# (PR #62's names a playbook it "didn't confirm") is never parsed. The body is
+# data, only ever read by jq.
+#
+# First seen: the issue's creation, or an incident still open (an alert or
+# sweep named it within the quiet window) that investigate.sh opened earlier.
+
+suspects_named=0
+if [ "$pulls_ok" = 1 ]; then
+    # "<merged epoch>\t<url>\t<branch>\t<hosts, comma-separated, or *>\t<key
+    # the block says it fixes, or ->", newest merge first.
+    jq -r --arg u "$BUILDER_LOGIN" --arg r "$BUILDER_REPO" --argjson now "$NOW" \
+        --argjson win "$SUSPECT_WINDOW_SECONDS" --arg tags "$MONITORING_TAG_HOSTS" '
+      def section:
+        (split("\n") | map(sub("\r$"; ""))) as $l
+        | ([range(0; $l | length) | select($l[.] == "## Deploy, then check")] | last) as $h
+        | if $h == null then [] else
+            $l[$h + 1:] as $s
+            | ([range(0; $s | length) | select($s[.] | startswith("## ") or . == "---")] | first
+               // ($s | length)) as $e
+            | $s[0:$e] end;
+      ($tags | split(" ") | map(select(length > 0) | split(":") | {key: .[0], value: (.[1] // "")})
+       | from_entries) as $tagmap
+      | .[]
+      | select(.user.login == $u and .head.repo.full_name == $r
+               and ((.head.ref // "") | test("^builder/[a-z0-9-]+$"))
+               and .merged_at != null and ((.title // "") | startswith("[hand-back]") | not))
+      | (.merged_at | fromdateiso8601) as $m
+      | select($now - $m <= $win)
+      | ((.body // "") | section) as $sec
+      | ([$sec[]
+         | if test("^ansible-playbook ansible/playbooks/services\\.yml --limit [^ ]+( |$)") then
+             capture("--limit (?<h>[^ ]+)").h | split(",")[]
+           elif test("^ansible-playbook ansible/playbooks/deploy_monitoring\\.yml$") then "*"
+           elif test("^ansible-playbook ansible/playbooks/deploy_monitoring\\.yml --tags [^ ]+$") then
+             capture("--tags (?<t>[^ ]+)").t | split(",")[] | ($tagmap[.] // "*") | split(",")[]
+           else empty end
+         | select(length > 0)] | unique) as $hosts
+      | select($hosts | length > 0)
+      | ([$sec[] | capture("^The fix holds when `(?<k>[^`]+)` stops appearing")? | .k] | first // "-") as $fixes
+      | [($m | tostring), .html_url, .head.ref,
+         (if ($hosts | index("*")) then "*" else ($hosts | join(",")) end), $fixes]
+      | @tsv' "$WORK/pulls" > "$WORK/merged_unsorted" ||
+        die "could not read the deploy blocks of the builder PRs GitHub returned"
+    sort -t "$_tab" -k1,1nr "$WORK/merged_unsorted" > "$WORK/merged_recent"
+
+    # first_seen <key> <issue id> — the earliest the filer knows the fault.
+    first_seen() {
+        _fs=$NOW
+        _c=$(awk -F '\t' -v i="$2" '$1 == i { print $2; exit }' "$WORK/meta")
+        is_number "$_c" && [ "$_c" -lt "$_fs" ] && _fs=$_c
+        _o="" _s=""
+        [ -f "$INCIDENT_DIR/$1" ] && read -r _o _s _p < "$INCIDENT_DIR/$1"
+        if is_number "$_o" && is_number "$_s" && [ $((NOW - _s)) -lt "$INCIDENT_QUIET_SECONDS" ] &&
+           [ "$_o" -lt "$_fs" ]; then
+            _fs=$_o
+        fi
+        printf '%s' "$_fs"
+    }
+
+    while IFS="$_tab" read -r key id ref absent; do
+        [ -n "$ref" ] && [ -s "$WORK/merged_recent" ] || continue
+        grep -qxF "$key" "$WORK/current" || continue
+        grep -q '^suspect ' "$PRS_POSTED_DIR/$ref" 2>/dev/null && continue
+        host=${key%%.*}
+        seen=$(first_seen "$key" "$id")
+        : > "$WORK/suspects"
+        while IFS="$_tab" read -r m url br hosts fixes; do
+            case "$url" in https://github.com/*/pull/[0-9]*) ;; *) continue ;; esac
+            is_number "$m" && [ "$m" -lt "$seen" ] || continue
+            case ",$hosts," in *",$host,"*|',*,') ;; *) continue ;; esac
+            [ "$fixes" != "$key" ] || continue
+            sed 's#^[^-]*-#builder/fleet-#' "$KEYS_DIR/$key" 2>/dev/null | grep -qxF "$br" && continue
+            printf 'suspect %s %s %s %s\n' "$url" "$br" "$m" "$seen" >> "$WORK/suspects"
+        done < "$WORK/merged_recent"
+        [ -s "$WORK/suspects" ] || continue
+        n=$(wc -l < "$WORK/suspects" | tr -d ' ')
+        {
+            if [ "$n" -eq 1 ]; then
+                printf '**Suspect: a builder merge.** '
+            else
+                printf '**Suspects: %s builder merges, newest first.** Each merged before this fault first appeared, and each deploys to %s:\n\n' "$n" "$host"
+            fi
+            while read -r _ url br m seen; do
+                [ "$n" -eq 1 ] || printf -- '- '
+                printf 'Appeared %s after PR #%s merged, and that PR deploys to %s. To roll back: `bin/rollback %s`\n' \
+                    "$(after_txt $((seen - m)))" "${url##*/}" "$host" "$br"
+            done < "$WORK/suspects"
+            printf '\nMerged is not deployed: nothing records what is deployed where, so a PR that is merged but not deployed cannot be the cause. `bin/rollback` only builds a revert branch and prints the steps: it signs, pushes and deploys nothing.\n'
+        } > "$WORK/suspect_comment"
+        comment "$id" "$WORK/suspect_comment" || exit 1
+        cat "$WORK/suspects" >> "$PRS_POSTED_DIR/$ref"
+        echo "$ref $key: suspect builder merge(s) named — $(awk '{print $2}' "$WORK/suspects" | paste -sd ' ' -)"
+        suspects_named=$((suspects_named + 1))
+    done < "$WORK/linear"
+fi
+
 # ── Needs you: at most one needs/* label per issue, from facts ────────────
 #
 # The list Ignacio reads is "open issues the machine raised or built that
@@ -681,6 +807,8 @@ fi
 #     the grace period                          fix the fault
 #   PR closed unmerged, still failing decision  he refused the fix; the
 #                                               builder will not try again
+#   no PR, a builder merge named as   decision  roll it back, or rule it
+#     the suspect, still failing                out (merged is not deployed)
 #   filed before, and a builder fix   decision  the fix did not hold, or it
 #     merged on that issue, failing             is not deployed (PER-216)
 #     after the grace period
@@ -769,6 +897,21 @@ EOF
         is_number "$_opened" || _opened=$NOW
         pr_needs "$2" "$1" "$_opened" && return 0
         grep -qxF "$1" "$WORK/current" || return 0
+        # A builder merge named as the suspect (above). Tier 2 is not shown
+        # recent merges, so its plan, if any, was written without this.
+        _sus=$(grep -c '^suspect ' "$PRS_POSTED_DIR/$2" 2>/dev/null)
+        if is_number "$_sus" && [ "$_sus" -gt 0 ]; then
+            read -r _ _surl _sbr _sm _sseen <<EOF
+$(grep '^suspect ' "$PRS_POSTED_DIR/$2" | head -1)
+EOF
+            WANT=$NEEDS_DECISION_ID
+            if [ "$_sus" -eq 1 ]; then
+                WHY="\`$1\` appeared $(after_txt $((_sseen - _sm))) after $_surl merged, and that PR deploys to ${1%%.*}. Roll it back with \`bin/rollback $_sbr\`, or rule it out: merged is not deployed."
+            else
+                WHY="\`$1\` appeared after $_sus builder merges that deploy to ${1%%.*}, newest $_surl. The comment on this issue gives each one's \`bin/rollback\` line. Roll back, or rule them out: merged is not deployed."
+            fi
+            return 0
+        fi
         # Filed again after an earlier issue closed (PER-216). A builder fix
         # merged there and the fault is back: it did not hold. A plan that
         # issue already carries is not this one's: the builder builds only
@@ -876,6 +1019,6 @@ EOF
     done < "$WORK/tasks"
 fi
 
-echo "linear sync: $(wc -l < "$WORK/current" | tr -d ' ') incident(s) now ($(wc -l < "$WORK/alerts" | tr -d ' ') from alerts); opened $opened, kept $kept, cleared $cleared, marked absent $marked, waiting $waiting, held for a PR $held, closed $closed, unobserved $unobserved, plans posted $posted, builder PRs posted $prs_posted, needs labels moved $needs_set"
+echo "linear sync: $(wc -l < "$WORK/current" | tr -d ' ') incident(s) now ($(wc -l < "$WORK/alerts" | tr -d ' ') from alerts); opened $opened, kept $kept, cleared $cleared, marked absent $marked, waiting $waiting, held for a PR $held, closed $closed, unobserved $unobserved, plans posted $posted, builder PRs posted $prs_posted, suspects named $suspects_named, needs labels moved $needs_set"
 [ -z "$prs_failed" ] || die "$prs_failed"
 exit 0

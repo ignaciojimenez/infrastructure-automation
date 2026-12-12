@@ -92,7 +92,9 @@ python3 "$REPO_ROOT/tests/lib/render_j2.py" \
     agent_builder_pulls_url="https://api.github.invalid/repos/o/r/pulls" \
     agent_builder_login=ignaciojimenez-builder \
     agent_builder_repo=o/r \
-    agent_builder_merged_grace_hours=6 || exit 1
+    agent_builder_merged_grace_hours=6 \
+    agent_builder_suspect_window_hours=24 \
+    agent_builder_monitoring_tag_hosts="proxmox:cwwk opnsense:opnsense" || exit 1
 
 # ------------------------------------------------------------------
 # Stubs. curl serves both the Slack history poll (investigate.sh) and Linear
