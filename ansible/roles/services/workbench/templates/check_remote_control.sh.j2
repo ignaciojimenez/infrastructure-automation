@@ -32,7 +32,7 @@ fail() {
 # so first: otherwise the only symptom is "no tmux server" (PER-160).
 LOGIN_MARKER="${CLAUDE_RC_LOGIN_MARKER:-/run/claude-remote-control/login-missing}"
 if [ -e "$LOGIN_MARKER" ]; then
-    fail "claude.ai login missing for $AGENT_USER — run: ssh $AGENT_USER@$(hostname) 'claude auth login' then sudo systemctl restart claude-remote-control"
+    fail "claude.ai login missing for $AGENT_USER — run: ssh -t $AGENT_USER@$(hostname) '/home/{{ workbench_agent_user }}/.local/bin/claude auth login' then sudo systemctl restart claude-remote-control"
 fi
 
 command -v tmux >/dev/null 2>&1 || fail "tmux is not installed — the workbench cannot host a session at all"
@@ -95,7 +95,7 @@ EXPIRY_FILE="${CLAUDE_RC_LOGIN_EXPIRY:-/run/claude-remote-control/login-expiry}"
 WARN_DAYS={{ workbench_login_warn_days }}
 # The probe runs hourly: three hours is two missed runs, not one slow one.
 STALE_AFTER=10800
-LOGIN_FIX="run: ssh $AGENT_USER@$(hostname) 'claude auth login'"
+LOGIN_FIX="run: ssh -t $AGENT_USER@$(hostname) '/home/{{ workbench_agent_user }}/.local/bin/claude auth login'"
 
 [ -r "$EXPIRY_FILE" ] \
     || fail "claude.ai login end date never read: $EXPIRY_FILE is missing; is claude-login-probe.timer running?"
