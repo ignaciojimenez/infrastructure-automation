@@ -14,7 +14,7 @@
 #   attempt:  fresh worktree from origin/main
 #             -> the model edits files (no shell, no MCP, no web)
 #             -> diff limits -> unit tests -> (a fault) its new tests fail
-#                on main -> CI lint -> rig_loop.sh
+#                on main -> CI lint -> rig_loop.sh (main's copy, on this tree)
 #             -> rig_loop.sh --revert-check (reported, never failing)
 #             -> commit, push, draft PR
 #   handback: an empty commit and a draft PR "[hand-back] …" carrying the
@@ -86,8 +86,8 @@ PATHS_ALLOWED='{{ builder_paths_allowed }}'
 MAX_TEST_LINES={{ builder_max_test_lines }}
 GIT_NAME="{{ builder_git_name }}"
 GIT_EMAIL="{{ builder_git_email }}"
-# Test seam: the unit tests swap the rig for a stub. Never set in production.
-RIG_LOOP=${FLEET_BUILDER_RIG_LOOP:-tests/rig_loop.sh}
+# The rig's own scripts, taken from main for every run (see "The judge").
+RIG_JUDGE_FILES="tests/rig_loop.sh tests/lib/rig_snapshot.sh tests/lib/no_vault_pass.sh"
 LINT=scripts/ci/lint.sh
 
 WT="$WORKTREES/$REF"
@@ -509,6 +509,43 @@ fi
 env -u CLAUDE_CODE_OAUTH_TOKEN sh "$LINT" > "$JOB/lint.log" 2>&1 ||
     fail 3 "CI lint failed (scripts/ci/lint.sh)" "$JOB/lint.log"
 
+# ── The judge: main's rig, never the attempt's ────────────────────────────
+#
+# tests/ is not a forbidden path, because an attempt must add tests, so the
+# worktree's copy of the rig is the model's to edit: until PER-234 an attempt
+# could make rig_loop.sh print PASS and be judged by that. So every rig run
+# below uses main's copy, RIG_JUDGE_FILES as they are in the commit this
+# attempt started from ($JOB/base, written before the model ran), exported
+# from the clone's object store, and is pointed at this worktree with --tree:
+# main's rig, converging the attempt's tree. A base that is missing, not a
+# full commit id, or not readable fails the attempt as a rig error. The
+# worktree's copy is never run in its place.
+#
+# What this does not stop: the attempt's own code still runs as this account,
+# in the unit tests and in the converge (Ansible plugins, lookups), so a
+# hostile attempt could still tamper with the judge while it runs. Closing that
+# needs the rig under an account of its own (docs/ROLLBACK.md § 3).
+base_sha=$(head -1 "$JOB/base" 2>/dev/null)
+JUDGE="$JOB/judge"
+rig_judge() {
+    rm -rf "$JUDGE" "$JOB/judge.tar" && mkdir "$JUDGE" || return 1
+    case "$base_sha" in *[!0-9a-f]*|"") echo "no full commit id in $JOB/base: '$base_sha'"; return 1 ;; esac
+    [ "$(printf '%s' "$base_sha" | wc -c | tr -d ' ')" -eq 40 ] ||
+        { echo "no full commit id in $JOB/base: '$base_sha'"; return 1; }
+    # shellcheck disable=SC2086  # a fixed list of paths, one word each
+    git -C "$CLONE" archive --format=tar -o "$JOB/judge.tar" "$base_sha" -- $RIG_JUDGE_FILES 2>&1 &&
+        tar -xf "$JOB/judge.tar" -C "$JUDGE" 2>&1
+}
+rig_judge > "$JOB/judge.log" ||
+    fail 3 "rig error: main's rig could not be taken from the attempt's base commit, so the rig did not run (the worktree's copy is never used)" "$JOB/judge.log"
+RIG_LOOP="$JUDGE/tests/rig_loop.sh"
+# A change to the rig itself is judged by main's rig, so its own edit is never
+# run here. The PR says so first, for the review.
+rig_edited=""
+for _f in $RIG_JUDGE_FILES; do
+    grep -qxF "$_f" "$JOB/changed" && rig_edited="$rig_edited${rig_edited:+, }\`$_f\`"
+done
+
 # ── The rig: the role the change touches, or the base ─────────────────────
 #
 # Without --function the rig converges the base roles only, so a change to a
@@ -553,12 +590,12 @@ for f in $(rig_targets); do
     flag=""
     [ "$platform" = deb12 ] && flag=--deb12
     # shellcheck disable=SC2086  # $flag is one word or none
-    env -u CLAUDE_CODE_OAUTH_TOKEN timeout "$RIG_TIMEOUT" sh "$RIG_LOOP" $flag --function "$f" > "$JOB/rig-$f.log" 2>&1 ||
+    env -u CLAUDE_CODE_OAUTH_TOKEN timeout "$RIG_TIMEOUT" sh "$RIG_LOOP" --tree "$WT" $flag --function "$f" > "$JOB/rig-$f.log" 2>&1 ||
         fail 3 "rig_loop.sh --function $f failed" "$JOB/rig-$f.log"
     printf '%s\t%s\n' "$f" "$platform" >> "$JOB/rig_runs"
 done
 if [ ! -s "$JOB/rig_runs" ]; then
-    env -u CLAUDE_CODE_OAUTH_TOKEN timeout "$RIG_TIMEOUT" sh "$RIG_LOOP" > "$JOB/rig.log" 2>&1 ||
+    env -u CLAUDE_CODE_OAUTH_TOKEN timeout "$RIG_TIMEOUT" sh "$RIG_LOOP" --tree "$WT" > "$JOB/rig.log" 2>&1 ||
         fail 3 "rig_loop.sh failed" "$JOB/rig.log"
 fi
 
@@ -585,7 +622,6 @@ fi
 #   $JOB/revert_left     "<target>\t<record>", redacted: the PR is public, and
 #                        a cron entry with no Ansible name is keyed by its
 #                        whole command line, which can carry a webhook
-base_sha=$(head -1 "$JOB/base" 2>/dev/null)
 revert_deadline=$(($(date +%s) + REVERT_TIMEOUT))
 : > "$JOB/revert_results"
 : > "$JOB/revert_left"
@@ -603,7 +639,7 @@ revert_check() {
         return 0
     fi
     _log="$JOB/revert-$_t.log"
-    env -u CLAUDE_CODE_OAUTH_TOKEN timeout "$_left" sh "$RIG_LOOP" "$@" --revert-check "$base_sha" > "$_log" 2>&1
+    env -u CLAUDE_CODE_OAUTH_TOKEN timeout "$_left" sh "$RIG_LOOP" --tree "$WT" "$@" --revert-check "$base_sha" > "$_log" 2>&1
     _rc=$?
     # rig_loop.sh colours its own lines; the records are plain.
     sed "s/$(printf '\033')\[[0-9;]*m//g" "$_log" > "$_log.plain"
@@ -783,6 +819,9 @@ roll_back_section() {
 attempt=$(basename "$JOB" | sed 's/.*-//')
 g commit --quiet -m "$ctype($TAG): ${subject:-builder change}" || die "commit failed"
 {
+    if [ -n "$rig_edited" ]; then
+        printf '**This change edits the rig that judges it** (%s). Every rig verdict below is from main'"'"'s copy of the rig, run on this change: the edited rig was never run. Review that edit by hand.\n\n' "$rig_edited"
+    fi
     if [ "$KIND" = fault ]; then
         printf 'For the agent/fleet issue %s in Linear, from the agent-lxc Tier 2 plan. The filer links this PR on the issue.\n\n' "$TAG"
     else

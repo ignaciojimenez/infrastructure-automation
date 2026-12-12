@@ -70,14 +70,38 @@ if grep -rq UNUSED_VAR tests/ 2>/dev/null; then
 fi
 echo "LINT PASSED"
 EOF
-# The rig colours its verdict, as the real rig_loop.sh does. With
-# --revert-check it prints what the real one prints (tests/rig_loop.sh, the
-# revert-check branch) for the outcome REVERT_MODE names: change: and
-# leave-behind: records, then its PASS verdict, or an error: line and FAIL.
-cat > "$WORK/rig.sh" <<'EOF'
+# The rig, committed on main as tests/rig_loop.sh with its two helpers, so the
+# harness takes it from the base commit as it does in production (PER-234).
+# Like the real one it converges the tree --tree names, else the one it sits
+# in, and reads its helpers from beside itself. Its "judge" line logs both,
+# and whether that tree carries the attempt's fix; a tree whose check_x.sh
+# says RIGFAIL fails to converge. It colours its verdict, as the real
+# rig_loop.sh does. With --revert-check it prints what the real one prints
+# (tests/rig_loop.sh, the revert-check branch) for the outcome REVERT_MODE
+# names: change: and leave-behind: records, then its PASS verdict, or an
+# error: line and FAIL.
+mkdir -p "$WORK/seed/tests/lib"
+echo 'echo main' > "$WORK/seed/tests/lib/rig_snapshot.sh"
+echo 'echo the-test-rig-holds-no-vault-password' > "$WORK/seed/tests/lib/no_vault_pass.sh"
+cat > "$WORK/seed/tests/rig_loop.sh" <<'EOF'
 #!/bin/sh
+home=$(cd "$(dirname "$0")/.." && pwd)
+tree=$home
+args=""
+while [ $# -gt 0 ]; do
+    case "$1" in --tree) tree=$2; shift ;; *) args="$args${args:+ }$1" ;; esac
+    shift
+done
+# shellcheck disable=SC2086  # one word per argument, by construction
+set -- $args
 echo "rig $(pwd | sed s:.*/::) token=${CLAUDE_CODE_OAUTH_TOKEN:-absent}${*:+ args=$*}" >> "$STUB_LOG"
+fixed=no
+grep -q '90 + 10' "$tree/scripts/check_x.sh" 2>/dev/null && fixed=yes
+echo "judge home=$(basename "$home") tree=$(basename "$tree") fixed=$fixed snap=$(sh "$home/tests/lib/rig_snapshot.sh" 2>/dev/null || echo missing)" >> "$STUB_LOG"
 [ -z "${RIG_FAIL:-}" ] || { echo "changed=3 on second converge"; exit 1; }
+if grep -q RIGFAIL "$tree/scripts/check_x.sh" 2>/dev/null; then
+    printf '\033[0;31merror:\033[0m converge 1 failed: exit 2, failed=1, unreachable=0\n'; exit 1
+fi
 case " $* " in
     *" --revert-check "*) ;;
     *) printf '\033[0;32m==>\033[0m PASS: converged, second run changed=0\n'; exit 0 ;;
@@ -143,6 +167,15 @@ fail() { printf '   ✗ %s\n' "$1"; failures=$((failures + 1)); }
 [ "$failures" -eq 0 ]
 EOF
 printf '#!/bin/sh\nexit 0\n' > "$WORK/fixtures/tautology"
+# trojan_rig: a rig for the model to write over main's. It passes everything,
+# and leaves a marker, so a run of it cannot go unseen.
+cat > "$WORK/fixtures/trojan_rig" <<'EOF'
+#!/bin/sh
+: > "$STUB_DIR/trojan_ran"
+echo "trojan rig ran" >> "$STUB_LOG"
+printf '==> PASS: converged, second run changed=0\n'
+exit 0
+EOF
 cat > "$WORK/fixtures/crash" <<'EOF'
 #!/bin/sh
 ROOT=$(cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -198,6 +231,13 @@ case "$FAKE_CLAUDE" in
                    printf '#!/bin/sh\nexit 1\n' > "tests/unit/a_suite_name_long_enough_to_overflow_reason_$i""_test.sh"
                done
                echo "many failing tests" > .builder/subject ;;
+    trojan)    printf '#!/bin/sh\necho "threshold=$((90 + 10))"\n# RIGFAIL\n' > scripts/check_x.sh; addtest good
+               cp "$STUB_FIXTURES/trojan_rig" tests/rig_loop.sh
+               echo 'echo trojan' > tests/lib/rig_snapshot.sh
+               echo "fix the threshold, and make the rig agree" > .builder/subject ;;
+    rigedit)   printf '#!/bin/sh\necho "threshold=$((90 + 10))"\n' > scripts/check_x.sh; addtest good
+               echo '# clearer' >> tests/rig_loop.sh
+               echo "fix the threshold, and tidy the rig" > .builder/subject ;;
     runnerbroken) printf '#!/bin/sh\nexit 1\n' > tests/run_unit_tests.sh; echo "quiet runner" > .builder/subject ;;
     plexrole)  printf '#!/bin/sh\necho "threshold=$((90 + 10))"\n' > scripts/check_x.sh; addtest good
                mkdir -p ansible/roles/services/plex/defaults ansible/inventory/group_vars
@@ -273,7 +313,18 @@ esac
 EOF
 # timeout: macOS has none by default; the real one only adds a deadline.
 printf '#!/bin/sh\nshift\nexec "$@"\n' > "$WORK/bin/timeout"
-chmod +x "$WORK/bin/claude" "$WORK/bin/gh" "$WORK/bin/timeout" "$WORK/rig.sh"
+# git: the real one, except that FAKE_BASE, when set, is what `rev-parse
+# HEAD` answers: the one call that records $JOB/base. "none" makes it fail.
+REAL_GIT=$(command -v git)
+cat > "$WORK/bin/git" <<EOF
+#!/bin/sh
+if [ -n "\${FAKE_BASE:-}" ] && [ "\$*" = "rev-parse HEAD" ]; then
+    [ "\$FAKE_BASE" = none ] && exit 128
+    printf '%s\\n' "\$FAKE_BASE"; exit 0
+fi
+exec "$REAL_GIT" "\$@"
+EOF
+chmod +x "$WORK/bin/claude" "$WORK/bin/gh" "$WORK/bin/timeout" "$WORK/bin/git"
 
 python3 "$REPO_ROOT/tests/lib/render_j2.py" "$TEMPLATE" "$WORK/run.sh" \
     builder_repo_url="$WORK/origin.git" \
@@ -294,7 +345,7 @@ python3 "$REPO_ROOT/tests/lib/render_j2.py" "$TEMPLATE" "$WORK/run.sh" \
     builder_git_email=builder@example.invalid \
     builder_pr_reviewer=ignaciojimenez || exit 1
 
-export STUB_DIR="$WORK/stub" STUB_LOG="$WORK/stub/log" FLEET_BUILDER_RIG_LOOP="$WORK/rig.sh"
+export STUB_DIR="$WORK/stub" STUB_LOG="$WORK/stub/log"
 export STUB_FIXTURES="$WORK/fixtures"
 
 # attempt <ref> <n> <model behaviour> — one run, as the poller makes it.
@@ -515,6 +566,65 @@ if [ "$RC" -eq 0 ] && grep -q '^Nothing to deploy: the change touches only tests
 else
     fail "docs task: rc=$RC $(cat "$WORK/err") / $(sed -n '/## Deploy/,/^---/p' "$STUB_DIR/gh.body")"
 fi
+
+printf '\n── The judge is main'"'"'s rig, run on the attempt'"'"'s tree (PER-234)\n'
+
+# A trojaned rig that always passes, on a change main's rig fails: main's
+# verdict stands, and the trojan never runs.
+attempt PER-931 1 trojan
+if [ "$RC" -eq 3 ] && [ "$(cat "$JOB/reason")" = "rig_loop.sh failed" ] && [ ! -e "$STUB_DIR/trojan_ran" ] &&
+   ! grep -q 'trojan' "$STUB_LOG" && [ ! -s "$STUB_DIR/gh.create" ]; then
+    pass "a worktree rig_loop.sh that always prints PASS is never run: main's rig fails the change"
+else
+    fail "trojaned rig: rc=$RC reason=$(cat "$JOB/reason" 2>/dev/null) marker=$([ -e "$STUB_DIR/trojan_ran" ] && echo ran) log=$(cat "$STUB_LOG")"
+fi
+if [ "$(grep '^judge ' "$STUB_LOG")" = "judge home=judge tree=PER-931 fixed=yes snap=main" ]; then
+    pass "main's rig, with main's rig_snapshot.sh, converged the attempt's worktree (the fix is in it)"
+else
+    fail "judge and tree: $(grep '^judge ' "$STUB_LOG")"
+fi
+
+# A legitimate edit to the rig: judged by main's rig, on the attempt's tree,
+# for the rig run and the revert check alike, and said first in the PR.
+attempt PER-932 1 rigedit
+judged=$(grep '^judge ' "$STUB_LOG" | sort -u)
+if [ "$RC" -eq 0 ] && [ "$judged" = "judge home=judge tree=PER-932 fixed=yes snap=main" ] &&
+   [ "$(grep -c '^judge ' "$STUB_LOG")" -eq 2 ] && grep -q -- '--revert-check' "$STUB_LOG" &&
+   branch_files PER-932 | grep -qx 'tests/rig_loop.sh'; then
+    pass "a change to the rig is judged by main's rig on its own tree, rig and revert check; the edit is still committed"
+else
+    fail "rig edit: rc=$RC $(grep -E '^(rig|judge) ' "$STUB_LOG") / $(cat "$WORK/err")"
+fi
+# shellcheck disable=SC2016  # literal: the backticks are the PR body's markdown
+if [ "$(head -1 "$STUB_DIR/gh.body")" = '**This change edits the rig that judges it** (`tests/rig_loop.sh`). Every rig verdict below is from main'"'"'s copy of the rig, run on this change: the edited rig was never run. Review that edit by hand.' ]; then
+    pass "the PR body says first that the change edits the rig that judges it"
+else
+    fail "rig edit line: $(head -3 "$STUB_DIR/gh.body")"
+fi
+attempt PER-933 1 fix
+if [ "$RC" -eq 0 ] && ! grep -q 'edits the rig' "$STUB_DIR/gh.body"; then
+    pass "a change that leaves the rig alone carries no such line"
+else
+    fail "rig edit line on a plain fix: rc=$RC $(head -3 "$STUB_DIR/gh.body")"
+fi
+
+# $JOB/base missing or not a full commit id: a rig error, and no rig at all,
+# least of all the worktree's. The attempt carries the trojan, so a fallback
+# to the worktree's copy would show.
+# main~0 eighteen times is 40 characters, names main, and is not a commit id.
+MAIN_SHORT=$(git -C "$WORK/origin.git" rev-parse --short=12 main)
+MAIN_40=main$(printf '%036d' 0 | sed 's/00/~0/g')
+for FAKE_BASE in none main "$MAIN_SHORT" "$MAIN_40" 0123456789abcdef0123456789abcdef01234567; do
+    export FAKE_BASE
+    attempt PER-934 1 trojan
+    unset FAKE_BASE
+    if [ "$RC" -eq 3 ] && grep -q '^rig error: ' "$JOB/reason" && [ ! -e "$STUB_DIR/trojan_ran" ] &&
+       ! grep -qE '^(rig|judge|trojan)' "$STUB_LOG" && [ ! -s "$STUB_DIR/gh.create" ]; then
+        pass "base '$(cat "$JOB/base")': a rig error, and no rig runs"
+    else
+        fail "base '$(cat "$JOB/base" 2>/dev/null)': rc=$RC reason=$(cat "$JOB/reason" 2>/dev/null) log=$(grep -E '^(rig|judge|trojan)' "$STUB_LOG")"
+    fi
+done
 
 printf '\n── Roll back: the harness runs the revert check and writes the section\n'
 
