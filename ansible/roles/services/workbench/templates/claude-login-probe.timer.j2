@@ -1,0 +1,12 @@
+# claude.ai login probe for Remote Control, hourly — PER-233
+# Managed by Ansible (roles/services/workbench). Do not edit on the host.
+
+[Unit]
+Description=claude.ai login probe, hourly (PER-233)
+
+[Timer]
+OnCalendar={{ workbench_login_probe_oncalendar }}
+Persistent=false
+
+[Install]
+WantedBy=timers.target

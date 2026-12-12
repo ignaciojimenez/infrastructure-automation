@@ -184,6 +184,17 @@ workbench_remote_control_dir: "{{ workbench_workspaces_dir }}"
 # can attach to the same session the phone app is driving.
 workbench_tmux_session: workbench
 
+# The claude.ai login's end date (PER-233). Remote Control cannot run on the
+# vaulted setup-token: the docs say such a token "can't establish Remote
+# Control sessions". So the browser login stays, and it has a time limit that
+# use does not extend. The probe reads its end date as the agent account;
+# check_remote_control.sh pages this many days before it, the same 10 days at
+# which Claude Code starts warning on `claude -p`.
+workbench_login_warn_days: 10
+workbench_login_probe_path: /usr/local/lib/claude-remote-control/login_probe.sh
+# Hourly, off the hour. The unit also runs the probe before every start.
+workbench_login_probe_oncalendar: "*-*-* *:05:00"
+
 # Heartbeat cadence. Every 15 minutes: Remote Control is only useful if it is
 # actually up, and a box that went quiet after a reboot is the failure mode
 # this exists to catch.
