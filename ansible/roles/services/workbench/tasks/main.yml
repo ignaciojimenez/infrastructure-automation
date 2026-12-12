@@ -548,6 +548,42 @@
   notify: restart claude-remote-control
   tags: [workbench, service]
 
+# Root-owned, run as the agent account: the account executes the probe but
+# cannot rewrite what it reports to the check (PER-233).
+- name: Create the Remote Control login probe directory
+  become: true
+  ansible.builtin.file:
+    path: "{{ workbench_login_probe_path | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  tags: [workbench, service]
+
+- name: Deploy the Remote Control login probe
+  become: true
+  ansible.builtin.template:
+    src: remote_control_login_probe.sh.j2
+    dest: "{{ workbench_login_probe_path }}"
+    owner: root
+    group: root
+    mode: '0755'
+  tags: [workbench, service]
+
+- name: Deploy the Remote Control login probe units
+  become: true
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - claude-login-probe.service
+    - claude-login-probe.timer
+  register: workbench_login_probe_units
+  tags: [workbench, service]
+
 - name: Deploy the Remote Control systemd unit
   become: true
   ansible.builtin.template:
@@ -568,6 +604,17 @@
     enabled: true
     state: started
     daemon_reload: true
+  when: workbench_remote_control_enabled | bool
+  tags: [workbench, service]
+
+# Behind the same gate: the check that reads what it writes is too.
+- name: Enable the Remote Control login probe timer
+  become: true
+  ansible.builtin.systemd_service:
+    name: claude-login-probe.timer
+    enabled: true
+    state: started
+    daemon_reload: "{{ workbench_login_probe_units.changed }}"
   when: workbench_remote_control_enabled | bool
   tags: [workbench, service]
 

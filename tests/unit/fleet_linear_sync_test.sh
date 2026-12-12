@@ -59,7 +59,9 @@ python3 "$REPO_ROOT/tests/lib/render_j2.py" "$TEMPLATE" "$WORK/sync.sh" \
     agent_builder_pulls_url="https://api.github.invalid/repos/o/r/pulls" \
     agent_builder_login=ignaciojimenez-builder \
     agent_builder_repo=o/r \
-    agent_builder_merged_grace_hours=6 || exit 1
+    agent_builder_merged_grace_hours=6 \
+    agent_builder_suspect_window_hours=24 \
+    agent_builder_monitoring_tag_hosts="proxmox:cwwk opnsense:opnsense" || exit 1
 
 cp "$REPO_ROOT/tests/lib/fake_linear_curl.py" "$WORK/bin/curl"
 chmod +x "$WORK/bin/curl"
@@ -933,6 +935,232 @@ if [ "$RC" -eq 0 ] && comments_of 0 | grep -q "fix did not clear this finding.*p
     pass "an alert after the merge: 'did not clear' once, and needs/decision"
 else
     fail "missed an alert after the merge: labels=$(labels_of 0) / $(cat "$WORK/out")"
+fi
+unset FAKE_GITHUB_PULLS
+
+printf '\n── A new fault after a builder merge names the suspect (ROLLBACK.md § 1)\n'
+
+# A fix that breaks something else files as an unrelated fault. The filer names
+# every builder PR merged in the last 24 h, before the fault first appeared,
+# whose "Deploy, then check" block reaches the fault's host. Each case below
+# that must stay silent differs by one fact from the case that must act.
+S0=$((T0 + 200 * HOUR))
+SUSPECT_HEAD='^\*\*Suspect: a builder merge\.\*\* '
+# bpr <number> <branch> <title> <merged epoch> <deploy commands, one per line,
+# or empty> [key the block says it fixes] — a merged builder PR whose body has
+# the sections fleet_builder_run.sh writes.
+bpr() {
+    _cmds=$5
+    # shellcheck disable=SC2016  # literal backticks, not an expansion
+    _body=$(
+        printf 'The model summary.\n\n## Verification\n\n- Unit tests: `ok`\n\n## Deploy, then check\n\n'
+        if [ -n "$_cmds" ]; then
+            printf 'From the laptop, after merging:\n\n```sh\n%s\n```\n\nRun each command twice: the second run must report `changed=0` for every host.\n' "$_cmds"
+        else
+            printf 'Nothing to deploy: the change touches only tests and docs.\n'
+        fi
+        [ -z "${6:-}" ] || printf '\nThe fix holds when `%s` stops appearing: no alert or sweep names it.\n' "$6"
+        printf '\n---\nbuilder-cost-usd: 1.00\nbuilder-attempt: 1\n'
+    )
+    jq -nc --arg n "$1" --arg br "$2" --arg t "$3" --arg m "$(iso "$4")" --arg b "$_body" \
+        '{html_url: ("https://github.com/o/r/pull/" + $n), title: $t, state: "closed",
+          user: {login: "ignaciojimenez-builder"}, head: {ref: $br, repo: {full_name: "o/r"}},
+          merged_at: $m, body: $b}'
+}
+# pulls <pr json> ... — the list GitHub returns.
+pulls() { printf '%s\n' "$@" | jq -s . > "$WORK/pulls.json"; }
+suspect_fresh() {
+    rm -f "$FAKE_LINEAR_DB"; rm -rf "$WORK/state" "$AGENT_DIR/incidents" "$AGENT_DIR/handoff"
+    mkdir -p "$WORK/state" "$AGENT_DIR/incidents" "$AGENT_DIR/handoff"
+    echo '[]' > "$WORK/pulls.json"
+}
+# suspect_comments <issue index> — the filer's suspect comments on it.
+suspect_comments() { comments_of "$1" | grep -E '^\*\*Suspects?: '; }
+PLEX="ansible-playbook ansible/playbooks/services.yml --limit cobra --tags plex"
+HA="ansible-playbook ansible/playbooks/services.yml --limit dockassist --tags homeassistant"
+MON="ansible-playbook ansible/playbooks/deploy_monitoring.yml"
+export FAKE_GITHUB_PULLS="$WORK/pulls.json"
+
+# A suspect named: merged 3 h before a new cobra finding, deploying to cobra.
+suspect_fresh
+pulls "$(bpr 70 builder/fleet-500 "fix(fleet#500): plex unit name" $((S0 - 3 * HOUR)) "$PLEX")"
+sweep "$S0" "$ALL" "$DISK"
+run "$S0"
+SREF=$(issue_ref 0)
+# shellcheck disable=SC2016  # literal backticks, not an expansion
+if [ "$RC" -eq 0 ] && [ "$(suspect_comments 0 | wc -l | tr -d ' ')" = 1 ] &&
+   comments_of 0 | grep -qx "${SUSPECT_HEAD}Appeared 3h after PR #70 merged, and that PR deploys to cobra. To roll back: \`bin/rollback builder/fleet-500\`" &&
+   comments_of 0 | grep -q "^Merged is not deployed: nothing records what is deployed where" &&
+   grep -q "suspects named 1" "$WORK/out"; then
+    pass "a new fault 3 h after a merge that deploys to its host: one comment naming the PR and its rollback"
+else
+    fail "suspect not named: rc=$RC $(comments_of 0) / $(cat "$WORK/out")"
+fi
+created_at 0 "$S0"
+sweep $((S0 + HOUR)) "$ALL" "$DISK"
+run $((S0 + HOUR))
+# shellcheck disable=SC2016  # literal backticks, not an expansion
+if [ "$RC" -eq 0 ] && [ "$(labels_of 0)" = "label-broken,label-decision,label-fleet" ] &&
+   [ "$(why_of "$SREF")" = "\`$KEY\` appeared 3h after https://github.com/o/r/pull/70 merged, and that PR deploys to cobra. Roll it back with \`bin/rollback builder/fleet-500\`, or rule it out: merged is not deployed." ]; then
+    pass "the next run sets needs/decision, saying roll it back or rule it out"
+else
+    fail "suspect label: labels=$(labels_of 0) why=$(why_of "$SREF") / $(cat "$WORK/out")"
+fi
+# The comment once only: two more runs, nothing more written.
+sweep $((S0 + 2 * HOUR)) "$ALL" "$DISK"
+run $((S0 + 2 * HOUR))
+_w1=$(ops commentCreate)
+sweep $((S0 + 3 * HOUR)) "$ALL" "$DISK"
+run $((S0 + 3 * HOUR))
+if [ "$RC" -eq 0 ] && [ "$_w1" = 0 ] && [ "$(ops commentCreate)" = 0 ] &&
+   [ "$(suspect_comments 0 | wc -l | tr -d ' ')" = 1 ]; then
+    pass "the suspect is named once: later runs comment nothing"
+else
+    fail "suspect comment repeated: $(suspect_comments 0) / $(cat "$FAKE_LINEAR_LOG")"
+fi
+# The fault clears: the label comes off with it.
+sweep $((S0 + 4 * HOUR)) "$ALL"
+run $((S0 + 4 * HOUR))
+if [ "$(labels_of 0)" = "label-broken,label-fleet" ]; then
+    pass "the fault clears: needs/decision comes off"
+else
+    fail "suspect label outlived the fault: $(labels_of 0)"
+fi
+
+# Silent: the block names another host; names no host; or a heading the model
+# wrote in its summary names cobra while the harness's own block does not.
+suspect_fresh
+_fake_body=$(bpr 73 builder/fleet-503 "fix(fleet#503): x" $((S0 - 2 * HOUR)) "$HA" |
+    jq -c --arg plex "$PLEX" '.body = "## Deploy, then check\n\n```sh\n" + $plex + "\n```\n\n" + .body')
+pulls "$(bpr 71 builder/fleet-501 "fix(fleet#501): ha" $((S0 - 2 * HOUR)) "$HA")" \
+      "$(bpr 72 builder/fleet-502 "fix(fleet#502): docs" $((S0 - 2 * HOUR)) "")" \
+      "$_fake_body"
+sweep "$S0" "$ALL" "$DISK"
+run "$S0"
+created_at 0 "$S0"
+sweep $((S0 + HOUR)) "$ALL" "$DISK"
+run $((S0 + HOUR))
+if [ "$RC" -eq 0 ] && [ -z "$(suspect_comments 0)" ] && [ "$(labels_of 0)" = "label-broken,label-fleet" ]; then
+    pass "a block naming another host, naming no host, or a model-written heading: no suspect"
+else
+    fail "misattributed: $(suspect_comments 0) labels=$(labels_of 0) / $(cat "$WORK/out")"
+fi
+
+# deploy_monitoring.yml reaches every host; with --tags opnsense, only opnsense.
+suspect_fresh
+pulls "$(bpr 74 builder/fleet-504 "fix(fleet#504): wrapper" $((S0 - 4 * HOUR)) "$MON")" \
+      "$(bpr 75 builder/fleet-505 "fix(fleet#505): opnsense" $((S0 - HOUR)) "$MON --tags opnsense")"
+sweep "$S0" "$ALL" "$DISK"
+run "$S0"
+# shellcheck disable=SC2016  # literal backticks, not an expansion
+if [ "$RC" -eq 0 ] && [ "$(suspect_comments 0 | wc -l | tr -d ' ')" = 1 ] &&
+   comments_of 0 | grep -qx "${SUSPECT_HEAD}Appeared 4h after PR #74 merged, and that PR deploys to cobra. To roll back: \`bin/rollback builder/fleet-504\`"; then
+    pass "deploy_monitoring.yml matches any host; its --tags opnsense run does not reach cobra"
+else
+    fail "deploy_monitoring: $(comments_of 0) / $(cat "$WORK/out")"
+fi
+
+# Older than the window: merged 25 h before.
+suspect_fresh
+pulls "$(bpr 76 builder/fleet-506 "fix(fleet#506): old" $((S0 - 25 * HOUR)) "$PLEX")"
+sweep "$S0" "$ALL" "$DISK"
+run "$S0"
+if [ "$RC" -eq 0 ] && [ -z "$(suspect_comments 0)" ]; then
+    pass "merged 25 h ago: not a suspect"
+else
+    fail "outside the window: $(suspect_comments 0)"
+fi
+
+# A fault seen before the merge. A sweep finding whose issue predates the
+# merge; an alert whose open incident predates it. Then the control: the
+# incident opened after the merge, so it is named, timed from the incident.
+suspect_fresh
+sweep $((S0 - 5 * HOUR)) "$ALL" "$DISK"
+run $((S0 - 5 * HOUR))
+created_at 0 $((S0 - 5 * HOUR))
+pulls "$(bpr 77 builder/fleet-507 "fix(fleet#507): plex" $((S0 - 3 * HOUR)) "$PLEX")"
+sweep "$S0" "$ALL" "$DISK"
+run "$S0"
+if [ "$RC" -eq 0 ] && [ -z "$(suspect_comments 0)" ] && grep -q "suspects named 0" "$WORK/out"; then
+    pass "a finding already filed before the merge: not attributed to it"
+else
+    fail "pre-merge finding attributed: $(suspect_comments 0) / $(cat "$WORK/out")"
+fi
+AKEY=cobra.plex
+alert_suspect() {  # alert_suspect <incident opened epoch>
+    suspect_fresh
+    printf 'cobra: ALERT: Script Failed on cobra: Plex Media Server is not running\n' > "$AGENT_DIR/handoff/$AKEY"
+    printf '%s %s -\n' "$1" "$S0" > "$AGENT_DIR/incidents/$AKEY"
+    pulls "$(bpr 78 builder/fleet-508 "fix(fleet#508): transmission" $((S0 - 3 * HOUR)) "$PLEX")"
+    sweep "$S0" "$ALL"
+    run "$S0"
+}
+alert_suspect $((S0 - 5 * HOUR))
+if [ "$RC" -eq 0 ] && [ "$(issues_total)" = 1 ] && [ -z "$(suspect_comments 0)" ]; then
+    pass "an alert whose incident opened before the merge: not attributed"
+else
+    fail "pre-merge alert attributed: $(suspect_comments 0) / $(cat "$WORK/out")"
+fi
+alert_suspect $((S0 - 2 * HOUR))
+# shellcheck disable=SC2016  # literal backticks, not an expansion
+if [ "$RC" -eq 0 ] && comments_of 0 | grep -qx "${SUSPECT_HEAD}Appeared 1h after PR #78 merged, and that PR deploys to cobra. To roll back: \`bin/rollback builder/fleet-508\`"; then
+    pass "an alert whose incident opened 1 h after the merge: named, timed from the incident"
+else
+    fail "post-merge alert: $(comments_of 0) / $(cat "$WORK/out")"
+fi
+
+# A hand-back changes nothing.
+suspect_fresh
+pulls "$(bpr 79 builder/fleet-509 "[hand-back] fleet#509: no fix passed the unit tests and the rig" $((S0 - 2 * HOUR)) "$PLEX")"
+sweep "$S0" "$ALL" "$DISK"
+run "$S0"
+if [ "$RC" -eq 0 ] && [ -z "$(suspect_comments 0)" ]; then
+    pass "a merged hand-back: not a suspect"
+else
+    fail "hand-back attributed: $(suspect_comments 0)"
+fi
+
+# The fix for this very key is not its suspect: by branch (an issue the key
+# had before, PER-216) or by the key its block says it fixes. Its not holding
+# is a different fact, reported above.
+suspect_fresh
+mkdir -p "$WORK/state/keys"
+printf 'PER-800\n' > "$WORK/state/keys/$KEY"
+pulls "$(bpr 80 builder/fleet-800 "fix(fleet#800): threshold" $((S0 - 2 * HOUR)) "$PLEX")" \
+      "$(bpr 83 builder/per-12 "feat(PER-12): threshold" $((S0 - 2 * HOUR)) "$PLEX" "$KEY")"
+sweep "$S0" "$ALL" "$DISK"
+run "$S0"
+if [ "$RC" -eq 0 ] && comments_of 0 | grep -q "^\*\*Filed before as PER-800\*\*" && [ -z "$(suspect_comments 0)" ]; then
+    pass "the key's own fix, by branch or by the key it names: not a suspect"
+else
+    fail "own fix attributed: $(comments_of 0) / $(cat "$WORK/out")"
+fi
+
+# Two suspects: both named, newest first, each with its rollback line.
+suspect_fresh
+pulls "$(bpr 81 builder/fleet-511 "fix(fleet#511): media" $((S0 - 5 * HOUR)) "ansible-playbook ansible/playbooks/services.yml --limit hifipi,cobra --tags plex")" \
+      "$(bpr 82 builder/per-13 "feat(PER-13): wrapper" $((S0 - 2 * HOUR)) "$MON")"
+sweep "$S0" "$ALL" "$DISK"
+run "$S0"
+SREF=$(issue_ref 0)
+# shellcheck disable=SC2016  # literal backticks, not an expansion
+_two=$(printf '%s\n' "**Suspects: 2 builder merges, newest first.** Each merged before this fault first appeared, and each deploys to cobra:" "" \
+    "- Appeared 2h after PR #82 merged, and that PR deploys to cobra. To roll back: \`bin/rollback builder/per-13\`" \
+    "- Appeared 5h after PR #81 merged, and that PR deploys to cobra. To roll back: \`bin/rollback builder/fleet-511\`")
+if [ "$RC" -eq 0 ] && [ "$(comment_count 0)" = 1 ] &&
+   [ "$(comments_of 0 | sed -n 1,4p)" = "$_two" ]; then
+    pass "two suspects: one comment naming both, newest first"
+else
+    fail "two suspects: $(comments_of 0) / $(cat "$WORK/out")"
+fi
+created_at 0 "$S0"
+sweep $((S0 + HOUR)) "$ALL" "$DISK"
+run $((S0 + HOUR))
+if [ "$(labels_of 0)" = "label-broken,label-decision,label-fleet" ] &&
+   why_of "$SREF" | grep -q "appeared after 2 builder merges that deploy to cobra, newest https://github.com/o/r/pull/82\. "; then
+    pass "two suspects: needs/decision, naming the newest and pointing at the comment"
+else
+    fail "two suspects label: $(labels_of 0) $(why_of "$SREF")"
 fi
 unset FAKE_GITHUB_PULLS
 

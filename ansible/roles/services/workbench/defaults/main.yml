@@ -184,6 +184,17 @@ workbench_remote_control_dir: "{{ workbench_workspaces_dir }}"
 # can attach to the same session the phone app is driving.
 workbench_tmux_session: workbench
 
+# The claude.ai login's end date (PER-233). Remote Control cannot run on the
+# vaulted setup-token: the docs say such a token "can't establish Remote
+# Control sessions". So the browser login stays, and it has a time limit that
+# use does not extend. The probe reads its end date as the agent account;
+# check_remote_control.sh pages this many days before it, the same 10 days at
+# which Claude Code starts warning on `claude -p`.
+workbench_login_warn_days: 10
+workbench_login_probe_path: /usr/local/lib/claude-remote-control/login_probe.sh
+# Hourly, off the hour. The unit also runs the probe before every start.
+workbench_login_probe_oncalendar: "*-*-* *:05:00"
+
 # Heartbeat cadence. Every 15 minutes: Remote Control is only useful if it is
 # actually up, and a box that went quiet after a reboot is the failure mode
 # this exists to catch.
@@ -252,6 +263,13 @@ builder_effort: high
 builder_budget_usd: 10
 builder_claude_timeout_seconds: 1800
 builder_rig_timeout_seconds: 2700
+# All of an attempt's revert checks together (rig_loop.sh --revert-check,
+# docs/ROLLBACK.md § 3): three converges per function on a fresh container.
+# A check the budget cannot fit is reported "not checked", never failed.
+# About 5 min per base-rig check: the PER-221 acceptance ran three on CT 199
+# in 15.4 min (cwwk's rig_ct log, 2026-12-11/12). A function's is not yet
+# measured; its two-converge rig run has taken 5 to 45 min on CT 198.
+builder_revert_timeout_seconds: 2700
 # The functions the rig converges with --function, as "<function>:<deb12|deb13>"
 # (the Pis run Debian 12). Only a function proven by a probe run belongs here:
 # one the rig cannot carry would fail every attempt that touches it. A change

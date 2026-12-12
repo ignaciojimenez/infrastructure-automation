@@ -1,7 +1,9 @@
 # Rolling back a factory change
 
-**Status: proposed, 2026-12-06. Increment 1, the rig revert check (§ 3), is
-built and unit-tested, not yet proven live; the rest is not built.** Each claim
+**Status, 2026-12-12: increment 1, the rig revert check (§ 3), is accepted
+live on CT 199 (PER-221). Increments 2–4 are built and unit-tested, not yet
+proven live: the builder running the check and writing a `## Roll back`
+section (§ 3), `bin/rollback` (§ 2), and the filer naming the suspect (§ 1).** Each claim
 about how things work today cites the file it was read from. Everything else
 is a proposal and is labelled as one.
 
@@ -59,35 +61,55 @@ before it ships.
 Faults get seen. The weak spot is **attribution**: an alert about a new fault
 says nothing about the merge an hour earlier.
 
-**Proposed: the filer names the suspect.** When the filer opens a new issue for
-host H, it looks at the PR list it already reads (`fleet_linear_sync.sh.j2:462-481`).
-It picks out a builder PR merged in the last 24 h whose "Deploy, then check"
-block names H in a `--limit`, or runs `deploy_monitoring.yml`, which reaches
-every host. If it finds one, it comments: *"Appeared Xh after PR #N merged,
-and that PR deploys to H. To roll back: `bin/rollback builder/fleet-N`."* It
-also sets `needs/decision`, as one more row in the facts table
-(AGENT_LXC.md:121-131). Parsing that block is reliable because it is the
-harness's own output, never the model's (WORKBENCH.md:399-401). The comment
-says *merged*, not *deployed*, because there is no record of deploys.
+**The filer names the suspect (built 2026-12-12, unit-tested, not yet proven
+live).** On each run, every open issue whose fault is present is checked
+against the builder PR list the filer already reads. A builder PR is a suspect
+when it merged in the last 24 h (`agent_builder_suspect_window_hours`), before
+the fault was first seen, and its "Deploy, then check" block reaches the host:
+a `services.yml --limit` naming it, or `deploy_monitoring.yml`, which reaches
+every host (with `--tags proxmox|opnsense`, only that play's hosts). First seen
+is the earliest of the issue's creation and an incident that is still open. A
+hand-back, a block that names no host, and the key's own fix are never
+suspects. The filer comments once: *"Appeared Xh after PR #N merged, and that
+PR deploys to H. To roll back: `bin/rollback <branch>`"*, naming every suspect,
+newest first, because merges land in batches (#60 and #62 merged in the same
+second). The issue then gets `needs/decision`. Only the last "Deploy, then
+check" heading is parsed, because a model's summary can quote commands (PR #62
+does). The comment says *merged*, not *deployed*, because nothing records
+deploys. For an alert key, first seen is when the incident opened, which is
+when Tier 2 ran, up to about an hour after the first alert; a merge inside
+that hour can be named wrongly (not tested).
 
 ## 2. Mechanism: revert the merge, then redeploy
 
 ```sh
-bin/rollback builder/fleet-120     # proposed; prints the next two steps
+bin/rollback builder/fleet-120     # makes the revert branch; prints the next steps
 git ms revert/builder/fleet-120    # signed merge to main, one tap
 # then the original PR's "Deploy, then check" commands, each run twice
 ```
 
-Proposed `bin/rollback <branch>`:
+`bin/rollback <branch>` (built 2026-12-12, unit-tested; not yet used on a real
+rollback, dry-run against PR #60):
 
-1. Read the PR's head commit and body with `gh pr view <branch>`.
-2. Find the first-parent merge on main whose second parent is that head commit.
-3. Run `git revert -m 1 --no-edit` on a new branch, `revert/<branch>`.
-4. Print the `git ms` line, the PR's deploy block, and the PR's
-   *Revert leaves behind* list (§ 3).
+1. Reads the PR with `gh pr view <branch> --json state,number,headRefOid,body`,
+   and refuses unless it is `MERGED`.
+2. Fetches origin, then finds the first-parent merge on `origin/main` whose
+   second parent is the PR's head. It refuses if there is none (a squash or
+   rebase merge), more than one, or if main already holds
+   `This reverts commit <merge>`.
+3. Commits `git revert -m 1 --no-edit <merge>` on a new local branch
+   `revert/<branch>`, made in a temporary worktree so the caller's checkout is
+   never touched. Signing is forced off. It refuses if the branch already
+   exists; on a conflict it creates nothing and says so.
+4. Prints, in order: the PR's `## Roll back` section (🔴 lines, outcomes, the
+   *Revert leaves behind* list) with a note to commit `state: absent`
+   tombstones for each listed item on the revert branch first; then
+   `git ms revert/<branch>` and `git push origin main`; then the PR's
+   "Deploy, then check" block, verbatim.
 
-It does no signing and no deploying. It is one short line for him or his
-session to run.
+It never signs, pushes, deploys or runs ansible. Sections are read only outside
+code fences, because a builder PR quotes its Tier 2 plan, which has its own
+`## Rollback`. Test: `tests/unit/bin_rollback_test.sh`.
 
 **Why this mechanism.** Main stays the truth. The repo rule is that hosts are
 never edited directly (AGENTS.md:113). Main cannot be reset: the ruleset
@@ -150,20 +172,52 @@ volumes, service data); running processes; a unit that is inactive without
 having failed; package changes between two converges that the change did not
 cause (an upgrade published mid-run would show up as noise).
 
-**Not built yet:** the builder running it, and the PR section below.
+**The builder runs it (built 2026-12-12, unit-tested, not yet proven live).**
+After the rig passes, `fleet_builder_run.sh` runs `rig_loop.sh --revert-check
+<base>` once per function it converged, on that function's container, with
+`<base>` the main commit the attempt started from (`$JOB/base`). With no
+function, it checks the base rig, but only when the change deploys something.
+The PR gains a `## Roll back` section after *Deploy, then check*, written by
+the harness and never by the model. It holds the `bin/rollback <branch>` line
+and one line per target:
+- *revert verified clean on the rig*; a clean result where the snapshot saw
+  nothing the change did says it "shows little";
+- *the revert leaves N thing(s) behind*, with a `Revert leaves behind:` list,
+  one `- <target>: `<record>`` item each, redacted like `failure.md`, at most
+  40;
+- *revertibility not checked*, with the reason: a function not in
+  `builder_rig_functions`, a change that only touches tests and docs, a rig
+  error, a run with no verdict, or a spent time budget.
 
-The PR gains a `## Roll back` section, worked out by the harness like the
-deploy section and never written by the model. It holds:
-- the `bin/rollback` line;
-- one of: *revert verified clean on the rig*, the list of what the revert
-  leaves behind, or *revertibility not checked*. The last applies to a
-  function that is not in `builder_rig_functions` (WORKBENCH.md:390-397);
-- a 🔴 line if main does not converge again after the change.
+A 🔴 line opens the section when main does not converge again.
 
-**It flags and does not fail.** Adding a cron entry is a legitimate change,
-and some changes are one-way on purpose. Whether a change is worth its undo
-cost is his call at review time. The rig's limits carry over: it is Debian on
-x86 with a fake vault. It cannot see Pi hardware, OPNsense or real data
+**It flags and does not fail.** No outcome fails the attempt or hands it back.
+Adding a cron entry is a legitimate change, and some changes are one-way on
+purpose; main failing to converge again is also what a deliberate one-way
+change (a package upgrade, a migration) looks like. Whether a change is worth
+its undo cost is his call at review time. One budget,
+`builder_revert_timeout_seconds` (2700 s), covers all of an attempt's revert
+checks and is added to the service's `TimeoutStartSec`, so a slow check is
+reported "not checked" and never kills the attempt. Cost: about 5 min for the
+base rig (measured on 2026-12-12), an estimated 8 to 12 min for a function,
+longer for a heavy first converge.
+
+**The rig is main's, not the attempt's (PER-234, 2026-12-12).** `tests/` is
+not a forbidden path, because an attempt must add tests, so an attempt could
+once edit `tests/rig_loop.sh` or `tests/lib/rig_snapshot.sh` and be judged by
+its own copy. The harness now exports those two and `tests/lib/no_vault_pass.sh`
+from the commit the attempt started from (`$JOB/base`), and runs that copy with
+`--tree <worktree>`: main's rig converging the attempt's tree, for the rig PASS
+and the revert check alike. A base it cannot read fails the attempt as a rig
+error; the worktree's copy is never run instead. A change that edits one of
+these files says so in the first line of its PR, because its own edit was
+never run. Still open: the attempt's code runs as the builder account (its
+unit tests, Ansible plugins and lookups in the converge), so a deliberately
+hostile change could tamper with the judge while it runs; closing that needs
+the rig under an account of its own. The unit verdict has the same gap: the
+worktree's `tests/run_unit_tests.sh` judges the attempt (PER-237).
+
+The rig's limits carry over: it is Debian on x86 with a fake vault. It cannot see Pi hardware, OPNsense or real data
 (ARCHITECTURE_DECISIONS.md, § Test Environments).
 
 ## 4. Who does what
@@ -225,8 +279,8 @@ are just a file at a new path. It runs three checks and passes only if all hold:
 | planted against tombstones | PASS; nothing left behind; `change:` shows the plants |
 
 Logs go to `~/revert-acceptance-<time>/`, redacted, ready to attach to the
-issue. Expect it to take an hour or more (nine `site.yml` converges; not
-measured).
+issue. It took 15.4 min on 2026-12-12: three runs of about 5 min each (cwwk's
+`rig_ct` log).
 
 ---
 
@@ -247,5 +301,6 @@ logs attached. The planted branch reports exactly its two leave-behinds; the
 control reports none; main converges again with `failed=0` and the broken unit
 is active again; with tombstones added, the list is empty.
 
-**Next increments, in order:** the builder's `## Roll back` section (§ 3),
-then `bin/rollback` (§ 2), then the filer naming the suspect PR (§ 1).
+**Increments 2–4 built (2026-12-12):** the builder's `## Roll back` section
+(§ 3), `bin/rollback` (§ 2), and the filer naming the suspect PR (§ 1). Each
+is proven live by its first real case.

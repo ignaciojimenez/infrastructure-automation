@@ -354,3 +354,15 @@ agent_builder_pulls_url: "https://api.github.com/repos/{{ agent_builder_repo }}/
 # same wait applies when the fault is filed again as a new issue: then the new
 # issue gets needs/decision naming that fix (PER-216).
 agent_builder_merged_grace_hours: 6
+# A new fault on a host that a builder PR merged this recently deploys to, and
+# that first appeared after the merge, names that PR on its issue with its
+# bin/rollback line, and gets needs/decision (ROLLBACK.md § 1).
+agent_builder_suspect_window_hours: 24
+# The hosts each tagged run of deploy_monitoring.yml reaches, as
+# "<tag>:<host>,<host> …", read from the groups its plays target: the builder
+# writes "--tags proxmox" or "--tags opnsense" for a change to that platform
+# alone (fleet_builder_run.sh). The filer reads any other tag, and the untagged
+# playbook, as every host.
+agent_builder_monitoring_tag_hosts: >-
+  proxmox:{{ groups['proxmox_hosts'] | default([]) | join(',') }}
+  opnsense:{{ groups['freebsd_hosts'] | default([]) | join(',') }}

@@ -1,0 +1,65 @@
+#!/bin/sh
+# Reads the claude.ai login's state for check_remote_control.sh — PER-160, PER-233
+#
+# Managed by Ansible (roles/services/workbench). Do not edit on the host.
+#
+# Runs as {{ workbench_agent_user }}, the account that holds the login, from two places:
+#   * claude-remote-control.service's ExecStartPre, on every start;
+#   * claude-login-probe.timer, hourly, while the server keeps running.
+# It writes two files into the Remote Control runtime directory, which the
+# check (run by cron as the infrastructure user) can read but not write:
+#
+#   login-missing   present while `claude auth status` does not report
+#                   "loggedIn": true
+#   login-expiry    one line: <checked epoch> <end epoch|unknown> <end ISO|->
+#
+# Why both, and why hourly. A claude.ai login has a time limit: using Claude
+# Code does not extend it, and from v2.1.318 `claude auth status` reports its
+# latest expected end as `loginExpiresAt` (code.claude.com/docs: cli-reference,
+# and authentication, "Check when a stored login ends"). A running server keeps
+# working for up to about a day past it on its own connection credential
+# (errors, "Remote Control could not renew this computer's connection"), so
+# the server passed every check and then could not start again: on
+# 2026-10-27 on its own, on 2026-12-11 after the 04:00 reboot. Read only at
+# start, the lapse surfaced as an outage. Read hourly, the end date pages days
+# ahead, and a login that has already gone pages within the hour, while the
+# server is still connected.
+#
+# Exit 0 unless the state cannot be written. Logged out is a fact to report,
+# not a probe failure, and ExecStartPre ignores the status as well: if a CLI
+# update changed this output, a blocking probe would keep a logged-in Remote
+# Control down.
+
+set -u
+
+STATE_DIR="${CLAUDE_RC_STATE_DIR:-/run/claude-remote-control}"
+CLAUDE="${CLAUDE_BIN:-/home/{{ workbench_agent_user }}/.local/bin/claude}"
+
+status=$("$CLAUDE" auth status --json 2>/dev/null)
+
+if printf '%s' "$status" | grep -q '"loggedIn": true'; then
+    rm -f "$STATE_DIR/login-missing"
+else
+    : > "$STATE_DIR/login-missing"
+    echo 'claude.ai login missing: ssh {{ workbench_agent_user }}@<host>; claude auth login; sudo systemctl restart claude-remote-control' >&2
+fi
+
+# The ISO string carries milliseconds ("2027-01-03T04:50:02.433Z", read from a
+# live `claude auth status` on 2026-12-12). jq's fromdateiso8601 accepts only
+# whole seconds, so they are cut first. Anything else (no field on an older
+# CLI, null, a number, jq missing) leaves the end unknown, which the check
+# reports: it cannot warn ahead of a date it cannot see.
+ends=$(printf '%s' "$status" | jq -r '(.loginExpiresAt // empty) as $e
+    | ($e | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601 | floor | tostring) + " " + $e' 2>/dev/null)
+case "${ends%% *}" in
+    ''|*[!0-9]*) ends="unknown -" ;;
+esac
+
+# Written whole and renamed, so the check never reads half a line.
+tmp="$STATE_DIR/.login-expiry.$$"
+if printf '%s %s\n' "$(date +%s)" "$ends" > "$tmp" && mv -f "$tmp" "$STATE_DIR/login-expiry"; then
+    exit 0
+fi
+rm -f "$tmp"
+echo "cannot write $STATE_DIR/login-expiry" >&2
+exit 1

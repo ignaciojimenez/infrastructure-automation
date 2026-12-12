@@ -1,0 +1,175 @@
+#!/bin/sh
+# shellcheck disable=SC2016  # backticks in the messages are Markdown, not command substitution
+# Roll back a merged PR through git (docs/ROLLBACK.md § 2).
+#
+#   bin/rollback builder/fleet-220
+#
+# Makes a local branch revert/<branch> on origin/main holding
+# `git revert -m 1` of the PR's merge, then prints what comes next: what the
+# revert leaves behind (from the PR's Roll back section), the `git ms` line, and
+# the PR's own "Deploy, then check" block. It never signs, pushes, deploys or
+# runs ansible, and it never touches the caller's checkout: the revert is made
+# in a temporary worktree that is removed before it exits.
+#
+# The merge is found by its parents, not its title: the first-parent merge on
+# origin/main whose second parent is the PR's head commit. That is the shape
+# `git ms <branch>` makes. A squash or rebase merge has no such commit, and is
+# refused rather than guessed at.
+set -eu
+
+GH_REPO=ignaciojimenez/infrastructure-automation
+USAGE='usage: bin/rollback <branch>   # e.g. bin/rollback builder/fleet-220'
+
+die() { printf 'bin/rollback: %s\n' "$*" >&2; exit 1; }
+
+case "${1:-}" in
+    -h|--help) printf '%s\n' "$USAGE"; exit 0 ;;
+    ''|-*) printf '%s\n' "$USAGE" >&2; exit 2 ;;
+esac
+[ $# -eq 1 ] || { printf '%s\n' "$USAGE" >&2; exit 2; }
+BRANCH=$1
+REVERT="revert/$BRANCH"
+
+git rev-parse --git-dir >/dev/null 2>&1 || die "not inside a git repository"
+git check-ref-format --branch "$REVERT" >/dev/null 2>&1 || die "'$BRANCH' is not a valid branch name"
+if git show-ref --verify --quiet "refs/heads/$REVERT"; then
+    die "$REVERT already exists: delete it (git branch -D $REVERT) or use it"
+fi
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/rollback.XXXXXX")
+WT="$TMP/wt"
+cleanup() {
+    if [ -d "$WT" ]; then
+        git -C "$WT" revert --abort >/dev/null 2>&1 || true
+        git worktree remove --force "$WT" >/dev/null 2>&1 || true
+    fi
+    rm -rf "$TMP"
+    git worktree prune >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+# ── The PR ────────────────────────────────────────────────────────────────
+if ! gh pr view "$BRANCH" -R "$GH_REPO" --json state,number,headRefOid,body \
+        >"$TMP/pr.json" 2>"$TMP/gh.err"; then
+    die "could not read the PR for $BRANCH: $(cat "$TMP/gh.err")"
+fi
+# Line endings normalised: a body edited in the web UI comes back with CRLF.
+python3 -I - "$TMP/pr.json" "$TMP/body.md" >"$TMP/pr.fields" <<'EOF' || die "gh returned something that is not a PR: $(head -c 200 "$TMP/pr.json")"
+import json, sys
+with open(sys.argv[1]) as f:
+    pr = json.load(f)
+with open(sys.argv[2], "w") as f:
+    f.write((pr.get("body") or "").replace("\r\n", "\n"))
+print(pr["state"]); print(pr["number"]); print(pr["headRefOid"])
+EOF
+{ read -r STATE; read -r NUMBER; read -r HEAD; } <"$TMP/pr.fields"
+[ "$STATE" = MERGED ] || die "PR #$NUMBER ($BRANCH) is $STATE, not merged: there is nothing to roll back"
+
+# ── The merge on main ─────────────────────────────────────────────────────
+git fetch --quiet origin || die "could not fetch origin"
+MAIN=$(git rev-parse --verify --quiet origin/main) || die "there is no origin/main"
+git rev-list --first-parent --merges --parents origin/main \
+    | awk -v h="$HEAD" '$3 == h { print $1 }' >"$TMP/merges"
+n=$(wc -l <"$TMP/merges" | tr -d ' ')
+case "$n" in
+    0) die "no merge on origin/main has PR #$NUMBER's head ($HEAD) as its second parent. A squash or rebase merge leaves none: revert it by hand" ;;
+    1) MERGE=$(cat "$TMP/merges") ;;
+    *) die "$n merges on origin/main have PR #$NUMBER's head as their second parent ($(tr '\n' ' ' <"$TMP/merges")): pick one and revert it by hand" ;;
+esac
+SUBJECT=$(git log -1 --format=%s "$MERGE")
+REVERTED=$(git log --format='%h %s' -F --grep="This reverts commit $MERGE" "$MERGE..origin/main")
+[ -z "$REVERTED" ] || die "the merge of PR #$NUMBER ($(git rev-parse --short "$MERGE")) is already reverted on main: $REVERTED"
+
+# ── The revert, in a throwaway worktree ───────────────────────────────────
+# Signing is forced off: that tap belongs to the merge into main, not here.
+git worktree add --quiet --detach "$WT" origin/main
+if ! git -C "$WT" -c commit.gpgsign=false revert -m 1 --no-edit "$MERGE" >"$TMP/revert.out" 2>&1; then
+    files=$(git -C "$WT" diff --name-only --diff-filter=U | tr '\n' ' ')
+    [ -n "$files" ] || die "git revert failed: $(cat "$TMP/revert.out")"
+    die "reverting $(git rev-parse --short "$MERGE") conflicts with later changes on main in: ${files% }. Nothing was created. By hand: git switch -c $REVERT origin/main && git revert -m 1 $MERGE"
+fi
+git branch "$REVERT" "$(git -C "$WT" rev-parse HEAD)"
+
+# ── What to do next ───────────────────────────────────────────────────────
+# section <heading> — the "## <heading>" section of the body, from its heading
+# up to the next level-1 or level-2 heading or a --- rule; the first such
+# heading only. Fences are tracked: a plan quoted inside one (builder PRs carry
+# its own "## Rollback") is never taken for the PR's section, and a "# comment"
+# or "---" inside a fence does not end it. Trailing blank lines dropped.
+section() {
+    awk -v want="## $1" '
+        { line = $0; sub(/[ \t]+$/, "", line) }
+        !fence && !seen && line == want { on = seen = 1 }
+        !fence && on && n > 0 && (line ~ /^##? / || line ~ /^---+$/) { on = 0 }
+        line ~ /^[ \t]*(```|~~~)/ { fence = !fence }
+        on { buf[++n] = $0; if (line != "") last = n }
+        END { for (i = 1; i <= last; i++) print buf[i] }
+    ' "$TMP/body.md"
+}
+# without_self — the Roll back section minus its heading and the paragraphs
+# about running bin/rollback, which is what just ran: a fenced block holding a
+# bin/rollback line drops with the paragraph either side of it (the line that
+# introduces it, the sentence on what it prints), an unfenced paragraph naming
+# it drops alone. Paragraphs are split on blank lines outside fences.
+without_self() {
+    awk '
+        BEGIN { n = 0 }
+        NR == 1 { next }
+        { line = $0; sub(/[ \t]+$/, "", line) }
+        !fence && line == "" { if (n in p) n++; next }
+        { if (!(n in p)) { p[n] = $0; fenced[n] = (line ~ /^[ \t]*(```|~~~)/) } else p[n] = p[n] "\n" $0 }
+        line ~ /^[ \t]*(```|~~~)/ { fence = !fence }
+        index($0, "bin/rollback ") { self[n] = 1 }
+        END {
+            if (n in p) n++
+            for (i = 0; i < n; i++) if (self[i]) { drop[i] = 1; if (fenced[i]) { drop[i - 1] = 1; drop[i + 1] = 1 } }
+            for (i = 0; i < n; i++) if (!drop[i]) { if (out++) print ""; print p[i] }
+        }
+    '
+}
+# leave_behind — the items under the line "Revert leaves behind:", per I3: past
+# blank lines, every line starting "- " until the first one that does not.
+leave_behind() {
+    awk '
+        { line = $0; sub(/[ \t]+$/, "", line) }
+        !seen && line == "Revert leaves behind:" { seen = 1; next }
+        !seen { next }
+        !started && line == "" { next }
+        /^- / { started = 1; print; next }
+        { exit }
+    '
+}
+
+short_merge=$(git rev-parse --short "$MERGE")
+printf 'Created %s from origin/main (%s). It reverts %s, "%s".\n' \
+    "$REVERT" "$(git rev-parse --short "$MAIN")" "$short_merge" "$SUBJECT"
+printf 'Nothing was signed, pushed or deployed.\n'
+
+section 'Roll back' >"$TMP/rollback.md"
+printf '\n── Roll back, from PR #%s\n\n' "$NUMBER"
+if [ -s "$TMP/rollback.md" ]; then
+    without_self <"$TMP/rollback.md"
+    leave_behind <"$TMP/rollback.md" >"$TMP/left"
+    if [ -s "$TMP/left" ]; then
+        printf '\nBefore git ms, commit a `state: absent` tombstone on %s for each item under "Revert leaves behind:" (a unit: stop and disable it too; a package: accept it, or pin a version). See docs/ROLLBACK.md, "What a revert does not undo".\n' \
+            "$REVERT"
+    fi
+else
+    printf 'PR #%s has no Roll back section, so what the revert leaves behind was never checked. Look in `git show --stat %s` for new files, cron entries, units and packages, and give each a `state: absent` tombstone on %s before git ms (docs/ROLLBACK.md, "What a revert does not undo").\n' \
+        "$NUMBER" "$short_merge" "$REVERT"
+fi
+
+printf '\n── Merge the revert into main, from the laptop\n\n'
+printf 'git switch main && git pull --ff-only\n'
+printf 'git ms %s\n' "$REVERT"
+printf 'git push origin main\n'
+
+printf '\n── Then deploy again, with PR #%s'"'"'s own commands\n\n' "$NUMBER"
+section 'Deploy, then check' >"$TMP/deploy.md"
+if [ -s "$TMP/deploy.md" ]; then
+    cat "$TMP/deploy.md"
+else
+    printf 'PR #%s has no "Deploy, then check" section. Work out the deploy from the paths in `git show --stat %s`.\n' \
+        "$NUMBER" "$short_merge"
+fi

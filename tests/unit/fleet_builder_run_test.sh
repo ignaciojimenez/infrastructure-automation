@@ -70,12 +70,69 @@ if grep -rq UNUSED_VAR tests/ 2>/dev/null; then
 fi
 echo "LINT PASSED"
 EOF
-# The rig colours its verdict, as the real rig_loop.sh does.
-cat > "$WORK/rig.sh" <<'EOF'
+# The rig, committed on main as tests/rig_loop.sh with its two helpers, so the
+# harness takes it from the base commit as it does in production (PER-234).
+# Like the real one it converges the tree --tree names, else the one it sits
+# in, and reads its helpers from beside itself. Its "judge" line logs both,
+# and whether that tree carries the attempt's fix; a tree whose check_x.sh
+# says RIGFAIL fails to converge. It colours its verdict, as the real
+# rig_loop.sh does. With --revert-check it prints what the real one prints
+# (tests/rig_loop.sh, the revert-check branch) for the outcome REVERT_MODE
+# names: change: and leave-behind: records, then its PASS verdict, or an
+# error: line and FAIL.
+mkdir -p "$WORK/seed/tests/lib"
+echo 'echo main' > "$WORK/seed/tests/lib/rig_snapshot.sh"
+echo 'echo the-test-rig-holds-no-vault-password' > "$WORK/seed/tests/lib/no_vault_pass.sh"
+cat > "$WORK/seed/tests/rig_loop.sh" <<'EOF'
 #!/bin/sh
+home=$(cd "$(dirname "$0")/.." && pwd)
+tree=$home
+args=""
+while [ $# -gt 0 ]; do
+    case "$1" in --tree) tree=$2; shift ;; *) args="$args${args:+ }$1" ;; esac
+    shift
+done
+# shellcheck disable=SC2086  # one word per argument, by construction
+set -- $args
 echo "rig $(pwd | sed s:.*/::) token=${CLAUDE_CODE_OAUTH_TOKEN:-absent}${*:+ args=$*}" >> "$STUB_LOG"
+fixed=no
+grep -q '90 + 10' "$tree/scripts/check_x.sh" 2>/dev/null && fixed=yes
+echo "judge home=$(basename "$home") tree=$(basename "$tree") fixed=$fixed snap=$(sh "$home/tests/lib/rig_snapshot.sh" 2>/dev/null || echo missing)" >> "$STUB_LOG"
 [ -z "${RIG_FAIL:-}" ] || { echo "changed=3 on second converge"; exit 1; }
-printf '\033[0;32m==>\033[0m PASS: converged, second run changed=0\n'
+if grep -q RIGFAIL "$tree/scripts/check_x.sh" 2>/dev/null; then
+    printf '\033[0;31merror:\033[0m converge 1 failed: exit 2, failed=1, unreachable=0\n'; exit 1
+fi
+case " $* " in
+    *" --revert-check "*) ;;
+    *) printf '\033[0;32m==>\033[0m PASS: converged, second run changed=0\n'; exit 0 ;;
+esac
+b=$(printf '%s' "$*" | sed 's/.*--revert-check //' | cut -c1-7)
+ok() { printf '\n\033[0;32m==>\033[0m PASS — %s (%s) converged again with failed=0 after the change; %s; container destroyed\n' "$b" "$b" "$1"; }
+die() { printf '\033[0;31merror:\033[0m %s\n' "$1" >&2; printf '\n\033[0;31m==> FAIL\033[0m (exit 1) — container destroyed\n' >&2; exit 1; }
+case "${REVERT_MODE:-clean}" in
+    clean)  printf 'change: added cron choco: rig-revert-plant\nchange: changed file /etc/x.conf\n'
+            ok "the revert leaves nothing behind" ;;
+    unseen) ok "the revert leaves nothing behind" ;;
+    left)   printf 'change: added cron choco: rig-revert-plant\nchange: added file /etc/rig-revert-plant.conf\n'
+            printf '\n\033[0;32m==>\033[0m Converging %s again did not undo:\n' "$b"
+            printf 'leave-behind: added cron choco: rig-revert-plant\nleave-behind: added file /etc/rig-revert-plant.conf\n'
+            ok "the revert leaves 2 things behind (the leave-behind: lines above)" ;;
+    many)   printf 'change: added pkg x\n'
+            seq 1 45 | sed 's/^/leave-behind: added pkg libfake/'
+            ok "the revert leaves 45 things behind (the leave-behind: lines above)" ;;
+    nomain) printf 'change: added file /etc/x.conf\nleave-behind: added file /etc/x.conf\n'
+            die "$b ($b) did not converge again after the change: exit 2, failed=1, unreachable=0" ;;
+    nosnap) die "$b ($b) did not converge again (exit 4, failed=0, unreachable=1), and snapshot 1 failed (above)" ;;
+    error)  printf 'change: added file /etc/x.conf\nleave-behind: added file /etc/half.conf\n'
+            die "snapshot 0 failed (above)" ;;
+    noverdict) printf 'leave-behind: added file /etc/x.conf\n\033[0;32m==>\033[0m PASS — testlxc converged\n' ;;
+    # A crontab line with no Ansible name is its own key, so a webhook in the
+    # command reaches the record. Assembled at run time: no credential-shaped
+    # literal in a public file. The backtick would end the PR's code span.
+    secret) printf 'leave-behind: added cron choco: */5 * * * * curl -d `x` https://hooks.slack.com/services/%s/%s/%s %s-oat01-Ab_9-x\n' \
+                T0ABC1234 B0DEF5678 AbCdEf123456xyz sk-ant
+            ok "the revert leaves 1 things behind (the leave-behind: lines above)" ;;
+esac
 EOF
 # shellcheck disable=SC2016  # literal: written for another shell to expand
 printf '#!/bin/sh\necho "threshold=$((90 + 1O))"\n' > "$WORK/seed/scripts/check_x.sh"
@@ -110,6 +167,15 @@ fail() { printf '   ✗ %s\n' "$1"; failures=$((failures + 1)); }
 [ "$failures" -eq 0 ]
 EOF
 printf '#!/bin/sh\nexit 0\n' > "$WORK/fixtures/tautology"
+# trojan_rig: a rig for the model to write over main's. It passes everything,
+# and leaves a marker, so a run of it cannot go unseen.
+cat > "$WORK/fixtures/trojan_rig" <<'EOF'
+#!/bin/sh
+: > "$STUB_DIR/trojan_ran"
+echo "trojan rig ran" >> "$STUB_LOG"
+printf '==> PASS: converged, second run changed=0\n'
+exit 0
+EOF
 cat > "$WORK/fixtures/crash" <<'EOF'
 #!/bin/sh
 ROOT=$(cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -165,6 +231,13 @@ case "$FAKE_CLAUDE" in
                    printf '#!/bin/sh\nexit 1\n' > "tests/unit/a_suite_name_long_enough_to_overflow_reason_$i""_test.sh"
                done
                echo "many failing tests" > .builder/subject ;;
+    trojan)    printf '#!/bin/sh\necho "threshold=$((90 + 10))"\n# RIGFAIL\n' > scripts/check_x.sh; addtest good
+               cp "$STUB_FIXTURES/trojan_rig" tests/rig_loop.sh
+               echo 'echo trojan' > tests/lib/rig_snapshot.sh
+               echo "fix the threshold, and make the rig agree" > .builder/subject ;;
+    rigedit)   printf '#!/bin/sh\necho "threshold=$((90 + 10))"\n' > scripts/check_x.sh; addtest good
+               echo '# clearer' >> tests/rig_loop.sh
+               echo "fix the threshold, and tidy the rig" > .builder/subject ;;
     runnerbroken) printf '#!/bin/sh\nexit 1\n' > tests/run_unit_tests.sh; echo "quiet runner" > .builder/subject ;;
     plexrole)  printf '#!/bin/sh\necho "threshold=$((90 + 10))"\n' > scripts/check_x.sh; addtest good
                mkdir -p ansible/roles/services/plex/defaults ansible/inventory/group_vars
@@ -240,7 +313,18 @@ esac
 EOF
 # timeout: macOS has none by default; the real one only adds a deadline.
 printf '#!/bin/sh\nshift\nexec "$@"\n' > "$WORK/bin/timeout"
-chmod +x "$WORK/bin/claude" "$WORK/bin/gh" "$WORK/bin/timeout" "$WORK/rig.sh"
+# git: the real one, except that FAKE_BASE, when set, is what `rev-parse
+# HEAD` answers: the one call that records $JOB/base. "none" makes it fail.
+REAL_GIT=$(command -v git)
+cat > "$WORK/bin/git" <<EOF
+#!/bin/sh
+if [ -n "\${FAKE_BASE:-}" ] && [ "\$*" = "rev-parse HEAD" ]; then
+    [ "\$FAKE_BASE" = none ] && exit 128
+    printf '%s\\n' "\$FAKE_BASE"; exit 0
+fi
+exec "$REAL_GIT" "\$@"
+EOF
+chmod +x "$WORK/bin/claude" "$WORK/bin/gh" "$WORK/bin/timeout" "$WORK/bin/git"
 
 python3 "$REPO_ROOT/tests/lib/render_j2.py" "$TEMPLATE" "$WORK/run.sh" \
     builder_repo_url="$WORK/origin.git" \
@@ -252,6 +336,7 @@ python3 "$REPO_ROOT/tests/lib/render_j2.py" "$TEMPLATE" "$WORK/run.sh" \
     builder_budget_usd=3 \
     builder_claude_timeout_seconds=1800 \
     builder_rig_timeout_seconds=2700 \
+    builder_revert_timeout_seconds=2700 \
     builder_rig_functions=media:deb12,agent:deb13 \
     builder_function_hosts=agent:agent-lxc,audio_playback:hifipi,audio_streaming:vinylstreamer,homeassistant:dockassist,hypervisor:cwwk,media:cobra,workbench:workbench-lxc \
     builder_max_diff_lines=60 \
@@ -260,7 +345,7 @@ python3 "$REPO_ROOT/tests/lib/render_j2.py" "$TEMPLATE" "$WORK/run.sh" \
     builder_git_email=builder@example.invalid \
     builder_pr_reviewer=ignaciojimenez || exit 1
 
-export STUB_DIR="$WORK/stub" STUB_LOG="$WORK/stub/log" FLEET_BUILDER_RIG_LOOP="$WORK/rig.sh"
+export STUB_DIR="$WORK/stub" STUB_LOG="$WORK/stub/log"
 export STUB_FIXTURES="$WORK/fixtures"
 
 # attempt <ref> <n> <model behaviour> — one run, as the poller makes it.
@@ -278,7 +363,7 @@ attempt() {
         : > "$JOB/plan.md"
     fi
     FAKE_CLAUDE=$3 CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat-UNITTEST HOME="$WORK/home" PATH="$WORK/bin:$PATH" \
-        "$SH" "$WORK/run.sh" attempt "$1" "$JOB" > "$WORK/out" 2> "$WORK/err"
+        "$SH" "${RUN_SCRIPT:-$WORK/run.sh}" attempt "$1" "$JOB" > "$WORK/out" 2> "$WORK/err"
     RC=$?
 }
 branch_files() { git -C "$WORK/origin.git" diff --name-only main "builder/fleet-${1#*-}" 2>/dev/null; }
@@ -480,6 +565,220 @@ if [ "$RC" -eq 0 ] && grep -q '^Nothing to deploy: the change touches only tests
     pass "a docs-only task has nothing to deploy and points at its acceptance test; a task quotes no plan"
 else
     fail "docs task: rc=$RC $(cat "$WORK/err") / $(sed -n '/## Deploy/,/^---/p' "$STUB_DIR/gh.body")"
+fi
+
+printf '\n── The judge is main'"'"'s rig, run on the attempt'"'"'s tree (PER-234)\n'
+
+# A trojaned rig that always passes, on a change main's rig fails: main's
+# verdict stands, and the trojan never runs.
+attempt PER-931 1 trojan
+if [ "$RC" -eq 3 ] && [ "$(cat "$JOB/reason")" = "rig_loop.sh failed" ] && [ ! -e "$STUB_DIR/trojan_ran" ] &&
+   ! grep -q 'trojan' "$STUB_LOG" && [ ! -s "$STUB_DIR/gh.create" ]; then
+    pass "a worktree rig_loop.sh that always prints PASS is never run: main's rig fails the change"
+else
+    fail "trojaned rig: rc=$RC reason=$(cat "$JOB/reason" 2>/dev/null) marker=$([ -e "$STUB_DIR/trojan_ran" ] && echo ran) log=$(cat "$STUB_LOG")"
+fi
+if [ "$(grep '^judge ' "$STUB_LOG")" = "judge home=judge tree=PER-931 fixed=yes snap=main" ]; then
+    pass "main's rig, with main's rig_snapshot.sh, converged the attempt's worktree (the fix is in it)"
+else
+    fail "judge and tree: $(grep '^judge ' "$STUB_LOG")"
+fi
+
+# A legitimate edit to the rig: judged by main's rig, on the attempt's tree,
+# for the rig run and the revert check alike, and said first in the PR.
+attempt PER-932 1 rigedit
+judged=$(grep '^judge ' "$STUB_LOG" | sort -u)
+if [ "$RC" -eq 0 ] && [ "$judged" = "judge home=judge tree=PER-932 fixed=yes snap=main" ] &&
+   [ "$(grep -c '^judge ' "$STUB_LOG")" -eq 2 ] && grep -q -- '--revert-check' "$STUB_LOG" &&
+   branch_files PER-932 | grep -qx 'tests/rig_loop.sh'; then
+    pass "a change to the rig is judged by main's rig on its own tree, rig and revert check; the edit is still committed"
+else
+    fail "rig edit: rc=$RC $(grep -E '^(rig|judge) ' "$STUB_LOG") / $(cat "$WORK/err")"
+fi
+# shellcheck disable=SC2016  # literal: the backticks are the PR body's markdown
+if [ "$(head -1 "$STUB_DIR/gh.body")" = '**This change edits the rig that judges it** (`tests/rig_loop.sh`). Every rig verdict below is from main'"'"'s copy of the rig, run on this change: the edited rig was never run. Review that edit by hand.' ]; then
+    pass "the PR body says first that the change edits the rig that judges it"
+else
+    fail "rig edit line: $(head -3 "$STUB_DIR/gh.body")"
+fi
+attempt PER-933 1 fix
+if [ "$RC" -eq 0 ] && ! grep -q 'edits the rig' "$STUB_DIR/gh.body"; then
+    pass "a change that leaves the rig alone carries no such line"
+else
+    fail "rig edit line on a plain fix: rc=$RC $(head -3 "$STUB_DIR/gh.body")"
+fi
+
+# $JOB/base missing or not a full commit id: a rig error, and no rig at all,
+# least of all the worktree's. The attempt carries the trojan, so a fallback
+# to the worktree's copy would show.
+# main~0 eighteen times is 40 characters, names main, and is not a commit id.
+MAIN_SHORT=$(git -C "$WORK/origin.git" rev-parse --short=12 main)
+MAIN_40=main$(printf '%036d' 0 | sed 's/00/~0/g')
+for FAKE_BASE in none main "$MAIN_SHORT" "$MAIN_40" 0123456789abcdef0123456789abcdef01234567; do
+    export FAKE_BASE
+    attempt PER-934 1 trojan
+    unset FAKE_BASE
+    if [ "$RC" -eq 3 ] && grep -q '^rig error: ' "$JOB/reason" && [ ! -e "$STUB_DIR/trojan_ran" ] &&
+       ! grep -qE '^(rig|judge|trojan)' "$STUB_LOG" && [ ! -s "$STUB_DIR/gh.create" ]; then
+        pass "base '$(cat "$JOB/base")': a rig error, and no rig runs"
+    else
+        fail "base '$(cat "$JOB/base" 2>/dev/null)': rc=$RC reason=$(cat "$JOB/reason" 2>/dev/null) log=$(grep -E '^(rig|judge|trojan)' "$STUB_LOG")"
+    fi
+done
+
+printf '\n── Roll back: the harness runs the revert check and writes the section\n'
+
+# The section, and its "Revert leaves behind:" list read the way bin/rollback
+# reads it (docs/ROLLBACK.md § 2): the exact line, one blank, then "- " items
+# up to the first line that is not one.
+roll_back() { sed -n '/^## Roll back$/,/^---$/p' "$STUB_DIR/gh.body"; }
+left_list() {
+    awk '$0 == "Revert leaves behind:" { getline; f = 1; next } f && /^- / { print; next } f { exit }' "$STUB_DIR/gh.body"
+}
+MAIN_SHA=$(git -C "$WORK/origin.git" rev-parse main)
+# A copy whose revert-check budget is already spent.
+sed 's/^REVERT_TIMEOUT=2700$/REVERT_TIMEOUT=0/' "$WORK/run.sh" > "$WORK/run0.sh"
+
+# 1. A clean revert, on the function the rig converged.
+attempt PER-951 1 plexrole
+# shellcheck disable=SC2016  # literal: the backticks are the PR body's markdown
+if [ "$RC" -eq 0 ] && grep -qx "rig PER-951 token=absent args=--deb12 --function media --revert-check $MAIN_SHA" "$STUB_LOG" &&
+   grep -qxF -- '- `media` (deb12): revert verified clean on the rig. Main converged again with `failed=0`, and all 2 snapshot records the change made were undone.' "$STUB_DIR/gh.body" &&
+   [ -z "$(left_list)" ] && ! grep -q '^Revert leaves behind:$' "$STUB_DIR/gh.body"; then
+    pass "a clean revert: main as the attempt started (\$JOB/base), on the function's container, without the token; verified clean"
+else
+    fail "clean revert: rc=$RC $(grep '^rig' "$STUB_LOG") / $(roll_back)"
+fi
+if [ "$(roll_back | grep -A3 -x 'If this change breaks a host once it is deployed, from the laptop:' | tail -2 | tr '\n' '|')" = '```sh|bin/rollback builder/fleet-951|' ] &&
+   [ "$(sed -n '/^## Deploy, then check$/=' "$STUB_DIR/gh.body")" -lt "$(sed -n '/^## Roll back$/=' "$STUB_DIR/gh.body")" ] &&
+   [ "$(sed -n '/^## Roll back$/=' "$STUB_DIR/gh.body")" -lt "$(sed -n '/^---$/=' "$STUB_DIR/gh.body")" ]; then
+    pass "the section prints bin/rollback <branch> in a fence, after Deploy, then check and before the machine footer"
+else
+    fail "roll back layout: $(grep -nE '^## |^---$|bin/rollback' "$STUB_DIR/gh.body")"
+fi
+attempt PER-951 1 fix
+# shellcheck disable=SC2016  # literal: the backticks are the PR body's markdown
+if grep -qx "rig PER-951 token=absent args=--revert-check $MAIN_SHA" "$STUB_LOG" &&
+   grep -qF -- '- the base rig (`site.yml`, deb13): revert verified clean on the rig.' "$STUB_DIR/gh.body"; then
+    pass "a change to no function is revert-checked on the base rig"
+else
+    fail "base revert: $(grep '^rig' "$STUB_LOG") / $(roll_back)"
+fi
+REVERT_MODE=unseen; export REVERT_MODE
+attempt PER-951 1 fix
+unset REVERT_MODE
+if grep -q 'revert verified clean on the rig, but the snapshot recorded nothing the change did, so this shows little\.$' "$STUB_DIR/gh.body"; then
+    pass "clean, with no change: line, says it shows little: an empty list is evidence only when the change was seen"
+else
+    fail "unseen change: $(roll_back)"
+fi
+
+# 2. A revert that leaves things behind: listed, and the attempt still passes.
+REVERT_MODE=left; export REVERT_MODE
+attempt PER-951 1 plexrole
+unset REVERT_MODE
+# shellcheck disable=SC2016  # literal: the backticks are the PR body's markdown
+if [ "$RC" -eq 0 ] && [ -s "$STUB_DIR/gh.create" ] &&
+   [ "$(left_list)" = '- media: `added cron choco: rig-revert-plant`
+- media: `added file /etc/rig-revert-plant.conf`' ] &&
+   grep -qxF -- '- `media` (deb12): the revert leaves 2 thing(s) behind, listed below.' "$STUB_DIR/gh.body" &&
+   grep -q 'Give it a `state: absent` task in the revert, or accept it as one-way' "$STUB_DIR/gh.body" &&
+   ! grep -q 'revert verified clean' "$STUB_DIR/gh.body"; then
+    pass "leave-behinds are listed one per item, '- <target>: \`<record>\`', and never fail the attempt"
+else
+    fail "leave-behinds: rc=$RC $(cat "$JOB/reason" 2>/dev/null) / $(roll_back)"
+fi
+REVERT_MODE=many; export REVERT_MODE
+attempt PER-951 1 plexrole
+unset REVERT_MODE
+if [ "$(left_list | wc -l | tr -d ' ')" = 40 ] && grep -qx "And 5 more, in the job's revert log on the workbench." "$STUB_DIR/gh.body"; then
+    pass "a long list stops at 40 items and says how many more"
+else
+    fail "long list: $(left_list | wc -l) items / $(roll_back | tail -5)"
+fi
+
+# 3. Not checked: a function the rig cannot carry, nothing deployable, no time.
+attempt PER-951 1 plexrole
+# shellcheck disable=SC2016  # literal: the backticks are the PR body's markdown
+if grep -qxF -- '- `homeassistant`: revertibility not checked: the rig does not converge it (not in `builder_rig_functions`).' "$STUB_DIR/gh.body" &&
+   ! grep -q -- '--function homeassistant' "$STUB_LOG"; then
+    pass "a function outside builder_rig_functions: revertibility not checked, with the reason, and no rig run"
+else
+    fail "unlisted function: $(grep '^rig' "$STUB_LOG") / $(roll_back)"
+fi
+KIND=task attempt PER-972 1 docsonly
+unset KIND
+if [ "$RC" -eq 0 ] && ! grep -q -- '--revert-check' "$STUB_LOG" &&
+   grep -qx -- '- revertibility not checked: the change touches only tests and docs, so a revert has nothing on a host to undo.' "$STUB_DIR/gh.body"; then
+    pass "a docs-only change spends no converge on a revert check, and says it was not checked"
+else
+    fail "docs-only revert: $(grep '^rig' "$STUB_LOG") / $(roll_back)"
+fi
+RUN_SCRIPT="$WORK/run0.sh"; export RUN_SCRIPT
+attempt PER-951 1 plexrole
+unset RUN_SCRIPT
+if [ "$RC" -eq 0 ] && ! grep -q -- '--revert-check' "$STUB_LOG" &&
+   grep -q "revertibility not checked: the revert checks' time budget (0 s) ran out\.$" "$STUB_DIR/gh.body"; then
+    pass "with its time budget spent, the revert check is not started, and says so"
+else
+    fail "budget: rc=$RC $(grep '^rig' "$STUB_LOG") / $(roll_back)"
+fi
+
+# 4. Main does not converge again: a 🔴 line, not a hand-back.
+REVERT_MODE=nomain; export REVERT_MODE
+attempt PER-951 1 plexrole
+unset REVERT_MODE
+# shellcheck disable=SC2016  # literal: the backticks are the PR body's markdown
+if [ "$RC" -eq 0 ] && ! grep -q 'hand-back' "$STUB_DIR/gh.create" &&
+   grep -qF '🔴 **Main did not converge again after this change** on the rig (`media`, deb12): exit 2, failed=1, unreachable=0. Reverting' "$STUB_DIR/gh.body" &&
+   grep -qxF -- '- `media` (deb12): main did not converge again after the change (🔴 above).' "$STUB_DIR/gh.body" &&
+   [ "$(left_list)" = '- media: `added file /etc/x.conf`' ] && ! grep -q 'revert verified clean' "$STUB_DIR/gh.body"; then
+    pass "main not converging again is a 🔴 line in a normal PR, with what it left"
+else
+    fail "main not converging: rc=$RC $(cat "$STUB_DIR/gh.create" 2>/dev/null) / $(roll_back)"
+fi
+REVERT_MODE=nosnap; export REVERT_MODE
+attempt PER-951 1 fix
+unset REVERT_MODE
+# shellcheck disable=SC2016  # literal: the backticks are the PR body's markdown
+if [ "$RC" -eq 0 ] && grep -qF '🔴 **Main did not converge again after this change** on the rig (`base`, deb13): exit 4, failed=0, unreachable=1; no snapshot was taken after it.' "$STUB_DIR/gh.body"; then
+    pass "main not converging, with no snapshot after it, is still the 🔴 line"
+else
+    fail "no snapshot: $(roll_back)"
+fi
+
+# 5. A rig error: no verdict, so "not checked", and nothing it printed is listed.
+REVERT_MODE=error; export REVERT_MODE
+attempt PER-951 1 plexrole
+unset REVERT_MODE
+# shellcheck disable=SC2016  # literal: the backticks are the PR body's markdown
+if [ "$RC" -eq 0 ] && [ -s "$STUB_DIR/gh.create" ] &&
+   grep -qxF -- '- `media` (deb12): revertibility not checked: the rig revert check did not finish: rig_loop.sh failed (exit 1): snapshot 0 failed (above).' "$STUB_DIR/gh.body" &&
+   [ -z "$(left_list)" ] && ! grep -qE 'half.conf|revert verified clean|🔴' "$STUB_DIR/gh.body"; then
+    pass "a rig error is 'not checked' with its error line, lists nothing, and does not fail the attempt"
+else
+    fail "rig error: rc=$RC / $(roll_back)"
+fi
+REVERT_MODE=noverdict; export REVERT_MODE
+attempt PER-951 1 plexrole
+unset REVERT_MODE
+if grep -q 'revertibility not checked: the rig revert check did not finish: rig_loop.sh exited 0 without a revert verdict\.$' "$STUB_DIR/gh.body" &&
+   [ -z "$(left_list)" ]; then
+    pass "exit 0 without the revert verdict is not taken for a clean revert"
+else
+    fail "no verdict: $(roll_back)"
+fi
+
+# 6. Redaction: the PR is public, and a crontab line is its own record.
+REVERT_MODE=secret; export REVERT_MODE
+attempt PER-951 1 fix
+unset REVERT_MODE
+# shellcheck disable=SC2016  # literal: the backticks are the PR body's markdown
+if [ "$RC" -eq 0 ] && ! grep -qE 'T0ABC1234|B0DEF5678|AbCdEf123456xyz|sk-ant-oat01' "$STUB_DIR/gh.body" &&
+   [ "$(left_list)" = "- base: \`added cron choco: */5 * * * * curl -d 'x' https://hooks.slack.com/services/[REDACTED] [REDACTED]\`" ]; then
+    pass "a leave-behind's webhook and token are redacted as fail() redacts, and a backtick cannot end its code span"
+else
+    fail "redaction: $(left_list)"
 fi
 
 printf '\n── Every way an attempt can fail exits 3 with a reason\n'
@@ -718,6 +1017,13 @@ if [ "$RC" -eq 0 ] && grep -q '\[hand-back\] fleet#953' "$STUB_DIR/gh.create" &&
     pass "[hand-back] draft PR: no file changes, reasons and the last diff in the body"
 else
     fail "hand-back: rc=$RC $(cat "$WORK/err") / $(cat "$STUB_DIR/gh.create" 2>/dev/null)"
+fi
+# A guard, true on main as well: bin/rollback reads Roll back sections, and a
+# hand-back changes nothing, so it has none to read.
+if ! grep -q '^## Roll back' "$STUB_DIR/gh.body" && ! grep -q -- '--revert-check' "$STUB_LOG" 2>/dev/null; then
+    pass "a hand-back PR has no Roll back section and runs no revert check"
+else
+    fail "hand-back roll back: $(grep -n 'Roll back' "$STUB_DIR/gh.body")"
 fi
 
 if grep -q "pulls/42/requested_reviewers -f reviewers\[\]=ignaciojimenez" "$STUB_DIR/gh.review" 2>/dev/null; then
