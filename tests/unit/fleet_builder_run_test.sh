@@ -611,8 +611,10 @@ fi
 # $JOB/base missing or not a full commit id: a rig error, and no rig at all,
 # least of all the worktree's. The attempt carries the trojan, so a fallback
 # to the worktree's copy would show.
+# main~0 eighteen times is 40 characters, names main, and is not a commit id.
 MAIN_SHORT=$(git -C "$WORK/origin.git" rev-parse --short=12 main)
-for FAKE_BASE in none main "$MAIN_SHORT" 0123456789abcdef0123456789abcdef01234567; do
+MAIN_40=main$(printf '%036d' 0 | sed 's/00/~0/g')
+for FAKE_BASE in none main "$MAIN_SHORT" "$MAIN_40" 0123456789abcdef0123456789abcdef01234567; do
     export FAKE_BASE
     attempt PER-934 1 trojan
     unset FAKE_BASE
