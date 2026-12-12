@@ -1,0 +1,25 @@
+# claude.ai login probe for Remote Control — PER-233
+# Managed by Ansible (roles/services/workbench). Do not edit on the host.
+#
+# Re-reads the login hourly while claude-remote-control runs, the same probe
+# that unit runs before every start. Without this, the login's state is read
+# only at a start, which is how a lapsed login surfaced as an outage at the
+# next reboot instead of as a warning days earlier.
+#
+# 🔴 No CLAUDE_CODE_OAUTH_TOKEN, for the reason the Remote Control unit gives:
+# with it set, `claude auth status` describes the token, not the login.
+#
+# Skipped (not failed) until the Remote Control unit has created the runtime
+# directory. The check then reports the end date as never read or stale, which
+# is the honest answer.
+
+[Unit]
+Description=Read the claude.ai login's state for the Remote Control check (PER-233)
+ConditionPathIsDirectory=/run/claude-remote-control
+
+[Service]
+Type=oneshot
+User={{ workbench_agent_user }}
+Environment=HOME=/home/{{ workbench_agent_user }}
+Environment=PATH=/home/{{ workbench_agent_user }}/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart={{ workbench_login_probe_path }}
