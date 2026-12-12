@@ -129,8 +129,9 @@ cannot disagree. Its rules:
   |---|---|---|
   | Builder PR open, a fix | `needs/laptop` | review, merge, deploy; names the incident it fixes and since when, so its repeat alerts need nothing |
   | Builder PR open, a hand-back | `needs/decision` | fix it by hand, or close the issue |
-  | Fix merged, fault still present after 6 h | `needs/decision` | not deployed, or it did not fix the fault |
+  | Fix merged, fault still fails after the merge, 6 h on (an alert key counts only when an alert named it after the merge) | `needs/decision` | not deployed, or it did not fix the fault |
   | Fix closed unmerged, fault still present | `needs/decision` | the builder will not try again |
+  | A builder PR merged ≤ 24 h before the fault first appeared, and it deploys to the host (the suspect comment) | `needs/decision` | appeared Xh after that PR merged: roll it back with `bin/rollback <branch>`, or rule it out (merged is not deployed) |
   | No PR, plan `Action: host-action` | `needs/hands` | the plan's title; the plan comment says what to do |
   | No PR, plan passed the Build check 24 h ago | `needs/decision` | the builder is stuck |
   | No plan, failing for 24 h | `needs/decision` | nothing has explained it |

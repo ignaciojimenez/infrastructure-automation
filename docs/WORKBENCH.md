@@ -75,7 +75,8 @@ work, which genuinely does want API mode. Set it per invocation, never on the
 session.
 
 So Remote Control needs one browser round trip, **once per box** — not per
-session, and it survives restarts and reboots:
+session, and it survives restarts and reboots, until its end date (known
+issue 6):
 
 ```sh
 ssh builder@workbench-lxc        # NOT choco — the session belongs to builder
@@ -136,13 +137,22 @@ Three separate times this box looked healthy and was not:
    passes while the prompt is still on screen.
 5. **No login.** All gates passed, prompt reached, and Remote Control still
    refused because the account was not signed in.
-6. **The login lapses on its own.** On 2026-10-27 the claude.ai login expired;
-   `claude remote-control` then exited at once, killing tmux, and systemd
-   restarted it 5,871 times in 4 days while the check said only "no tmux
-   server". The unit now runs `claude auth status` before each start and leaves
-   `/run/claude-remote-control/login-missing` when logged out; the check reports
-   "claude.ai login missing" while it exists. Fix: `ssh builder@<host>`,
-   `claude auth login`, `sudo systemctl restart claude-remote-control`.
+6. **The login has an end date.** A claude.ai login has a time limit, and
+   using Claude Code doesn't extend it; when it ends, Claude Code deletes the
+   saved login. A running `claude remote-control` keeps working for about a day
+   on its own connection credential, so the end showed up at the next start:
+   on 2026-10-27 the server exited on its own, and on 2026-12-11 the 04:00
+   reboot exposed it. It was not the reboot: three reboots in November kept
+   the login. `remote_control_login_probe.sh` runs as `builder` before each
+   start and hourly (`claude-login-probe.timer`), and records
+   `claude auth status`'s `loginExpiresAt` (Claude Code 2.1.318+) in
+   `/run/claude-remote-control/login-expiry`. The check pages 10 days before
+   that date, once it has passed, when it is unknown, and when the probe stops,
+   so a login that disappears early pages within the hour. Fix:
+   `ssh builder@<host>`, then `claude auth login`; the page clears at the next
+   hourly probe, or at once after `sudo systemctl restart
+   claude-remote-control`. The vaulted setup-token can't replace this login:
+   the docs say it "can't establish Remote Control sessions".
 
 The config gates are pre-answered by the role. The login cannot be.
 
@@ -230,8 +240,9 @@ tests/rig_loop.sh --revert-check origin/main # main, this tree, main again
 it converges `<base>`, the tree, then `<base>` again on one fresh container,
 and prints the difference as `leave-behind:` lines. It requires the second
 `<base>` converge to pass, not the list to be empty
-([ROLLBACK.md](ROLLBACK.md#3-flagging-it-before-the-merge) § 3). Built
-2026-12-06, not yet proven live, and not run by the builder.
+([ROLLBACK.md](ROLLBACK.md#3-flagging-it-before-the-merge) § 3). Accepted
+live on CT 199 on 2026-12-12 (PER-221). The builder runs it on every attempt;
+see *Every PR says what undoing it would leave behind* below.
 
 Without `--function` the container is a `test` host, so no service role is
 deployed. `--function <f>` converges that function's role with its fleet
@@ -273,6 +284,7 @@ workbench   :17 fleet-builder.timer (root): oldest ready Todo issue, agent/fleet
               -> attempt recorded -> as autobuilder: worktree builder/fleet-<n> from origin/main
               -> claude -p (Opus, high effort; file tools only, no MCP) -> diff limits -> unit tests
               -> (a fault) its new tests fail on main -> CI lint -> rig_loop.sh
+              -> rig_loop.sh --revert-check (reported in the PR, never failing)
               -> draft PR "fix(fleet#<n>): …"   or, after 2 failures / a decline / 2 kills,
                  draft PR "[hand-back] fleet#<n>: …" (an empty commit; reasons + last diff in the body)
               -> either way, a review request to Ignacio: that is what tells him
@@ -435,6 +447,18 @@ function listed in `builder_rig_functions` (`<function>:<deb12|deb13>`, the Pis
 on Debian 12). A function not listed is named in the PR as **not exercised**,
 and the base rig runs as before. The list holds only functions a probe run has
 proven: one the rig cannot carry would fail every attempt that touches it.
+
+**Every PR says what undoing it would leave behind (2026-12-12).** After the
+rig passes, the harness reruns each function it converged as
+`rig_loop.sh --function <f> --revert-check <base>`, with main as the attempt
+started, and writes a `## Roll back` section after the deploy section: the
+`bin/rollback <branch>` line, then per target *revert verified clean on the
+rig*, the leave-behind list, or *revertibility not checked* and why. A 🔴 line
+opens it when main does not converge again. Nothing in it fails the attempt: a
+leave-behind can be a deliberate one-way change, and that is a review call
+([ROLLBACK.md](ROLLBACK.md#3-flagging-it-before-the-merge) § 3). The checks
+share one budget, `builder_revert_timeout_seconds`, which is added to
+`TimeoutStartSec`.
 
 **Every PR ends with how to deploy it, and how to tell it worked (2026-12-02).**
 The section is derived from the paths the change touches, never written by the
