@@ -421,16 +421,17 @@ told to test it, and nothing yet checks that it did.
 **A fault is built only from a Build spec that passed the check (2026-11-28).**
 Until now any plan comment made a fault ready, so plans that said
 `host-action`, or named a deployed path for the repo file, reached the builder
-anyway. Tier 2's plan now carries a `## Build spec`: Root cause, Confidence,
-Disproof, Change (repo paths), Must stop, Must keep, Out of scope.
+anyway. Tier 2's plan now carries a `## Build spec`: Root cause, Confidence
+(of the Root cause only, since 2026-12-06), Disproof, Change (repo paths),
+Must stop, Must keep, Out of scope, Needs a human.
 `investigate.sh` checks it on agent-lxc, against the clone at the commit the
 model read, and stamps one header line the model cannot write (any line it
 writes under that name is deleted first):
 
 | Build check | when | the poller |
 |---|---|---|
-| `passed` | every field filled; Confidence `high`; each Change path is one the builder may change, and exists at that commit or is `(new)` in a directory that does; Deployed matches repo is not `no` | attempts it |
-| `failed — <reasons>` | any of those fails, or there was no clone | hands it back at once with the reasons; no attempt is spent |
+| `passed` | every field filled; Confidence `high`; Needs a human `no`; each Change path is one the builder may change, and exists at that commit or is `(new)` in a directory that does; Deployed matches repo is not `no` | attempts it |
+| `failed — <reasons>` | any of those fails, or there was no clone; each reason names its rule (`root cause confidence is medium`, `needs a human: decision — …`, `` `<path>` is a path the builder may not change ``) | hands it back at once with the reasons; no attempt is spent |
 | `n/a (Action: …)` | the plan is not a repo change | waits: the plan comment tells a person what to do, and a later plan may say repo-change |
 
 The check is made on agent-lxc because the clone is there and this box has no

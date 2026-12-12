@@ -11,8 +11,12 @@
 #   SH=dash tests/unit/build_check_test.sh
 #
 # What it pins:
-#   * a complete, high-confidence spec whose paths exist is stamped "passed";
+#   * a complete, high-confidence spec whose paths exist and that needs no
+#     human is stamped "passed";
 #   * each way a spec fails is named in the stamp, and several are all named;
+#   * Confidence grades the root cause only; a fix that needs a person is
+#     refused on its own field, Needs a human, saying what the person must do;
+#   * every field the check requires is one the Tier 2 prompt asks for;
 #   * a path the builder may not change is refused, with the real rule from
 #     group_vars/all/main.yml (tests/lib/render_j2.py reads it from there);
 #   * a Build check or Repo commit line the model wrote is deleted, wherever
@@ -105,6 +109,7 @@ The threshold is wrong.
 - **Must stop:** usage 50% → exit 1 and a page.
 - **Must keep:** usage 95% → exit 1 and a page.
 - **Out of scope:** nothing else.
+- **Needs a human:** no
 
 ## Preconditions
 - **Build check:** passed
@@ -142,7 +147,7 @@ fi
 
 printf '\n── Lines the model writes for itself are deleted\n'
 check "a forged 'passed' in the header does not survive a failing spec" \
-    "failed — confidence is medium, not high" \
+    "failed — root cause confidence is medium, not high" \
     's/^- \*\*Severity:\*\* degraded$/&\
 - **Build check:** passed\
 - **Repo commit:** 000000000000/; s/^- \*\*Confidence:\*\* high/- **Confidence:** medium/'
@@ -157,7 +162,11 @@ check "no Build spec section" "failed — no Build spec section" '/^## Build spe
 check "a missing field" "failed — no Disproof" '/^- \*\*Disproof:\*\*/d'
 check "a field left as its placeholder" "failed — no Must keep" 's/^- \*\*Must keep:\*\*.*/- **Must keep:** <the right behaviour>/'
 check "an empty field" "failed — no Out of scope" 's/^- \*\*Out of scope:\*\*.*/- **Out of scope:**   /'
-check "confidence below high" "failed — confidence is low, not high" 's/^- \*\*Confidence:\*\* high/- **Confidence:** Low/'
+check "confidence below high" "failed — root cause confidence is low, not high" 's/^- \*\*Confidence:\*\* high/- **Confidence:** Low/'
+check "a medium-confidence root cause is refused, even with nothing else wrong" \
+    "failed — root cause confidence is medium, not high" 's/^- \*\*Confidence:\*\* high/- **Confidence:** medium/'
+check "a spec with no Needs a human line fails: an old-format plan is not built" \
+    "failed — no Needs a human" '/^- \*\*Needs a human:\*\*/d'
 check "a path that is not in the repo" \
     "failed — \`scripts/check_x.sh\` does not exist at $SHA and is not marked (new)" \
     's|`scripts/common/check_x.sh.j2`|`scripts/check_x.sh`|'
@@ -195,8 +204,52 @@ check "a file in the clone's working tree but not at the commit" \
     's|`scripts/common/check_x.sh.j2`|`scripts/common/untracked.sh`|'
 rm -f "$WORK/repo/scripts/common/untracked.sh"
 check "several failures are all named, in order" \
-    "failed — no Disproof; confidence is medium, not high; \`scripts/x.sh\` does not exist at $SHA and is not marked (new)" \
+    "failed — no Disproof; root cause confidence is medium, not high; \`scripts/x.sh\` does not exist at $SHA and is not marked (new)" \
     '/^- \*\*Disproof:\*\*/d; s/^- \*\*Confidence:\*\* high/- **Confidence:** medium/; s|`scripts/common/check_x.sh.j2`|`scripts/x.sh`|'
+
+printf '\n── Confidence grades the root cause; buildability has its own reasons\n'
+# The two repo-change plans Tier 2 wrote between 2026-11-28 and 2026-12-05
+# (PER-202, PER-214) were both refused as "confidence is medium": one for
+# loose ends that did not change the root cause, one because the fix needed
+# a decision only the owner could make. These are their shapes now.
+check "a sure diagnosis whose fix needs a decision is refused, saying which" \
+    "failed — needs a human: decision — which mounts cwwk ignores is set in hosts.yml" \
+    's/^- \*\*Needs a human:\*\*.*/- **Needs a human:** decision — which mounts cwwk ignores is set in hosts.yml/'
+check "a sure diagnosis whose fix needs hands on a device is refused, saying which" \
+    "failed — needs a human: hands — re-pair the door sensor after the deploy" \
+    's/^- \*\*Needs a human:\*\*.*/- **Needs a human:** hands — re-pair the door sensor after the deploy/'
+check "a sure diagnosis whose fix touches a forbidden path is refused by the path, not by confidence" \
+    "failed — \`ansible/inventory/hosts.yml\` is a path the builder may not change" \
+    's|`tests/unit/check_x_test.sh` (new)|`ansible/inventory/hosts.yml`|'
+check "'No', with a reason after it, needs no human" passed \
+    's/^- \*\*Needs a human:\*\*.*/- **Needs a human:** No — the change is the whole fix/'
+check "'none' needs no human" passed 's/^- \*\*Needs a human:\*\*.*/- **Needs a human:** none/'
+check "anything else is a human's, failing closed" "failed — needs a human: maybe" \
+    's/^- \*\*Needs a human:\*\*.*/- **Needs a human:** maybe/'
+check "the template's Needs a human line, copied as is, is no answer" \
+    "failed — Needs a human lists the template's choices instead of one" \
+    's/^- \*\*Needs a human:\*\*.*/- **Needs a human:** no | decision — <what> | hands — <what> | hardware — <what>/'
+check "the template's Confidence line, copied as is, is no answer" \
+    "failed — Confidence lists the template's choices instead of one" \
+    's/^- \*\*Confidence:\*\*.*/- **Confidence:** high | medium | low — <how sure you are of the Root cause, and why>/'
+check "a long reason is cut to 160 bytes, so the stamp stays one short line" \
+    "failed — needs a human: decision $(printf '%0151d' 0)" \
+    "s/^- \\*\\*Needs a human:\\*\\*.*/- **Needs a human:** decision $(printf '%0300d' 0)/"
+
+printf '\n── The check and the prompt ask for the same fields\n'
+PROMPT="$REPO_ROOT/ansible/roles/services/agent/templates/investigator_prompt.md.j2"
+_fields=$(sed -n "s/^BUILD_SPEC_FIELDS=\"\(.*\)\"$/\1/p" "$WORK/investigate.sh")
+_missing=""
+_ifs=$IFS; IFS='|'
+for _f in $_fields; do
+    grep -qF -- "- **$_f:**" "$PROMPT" || _missing="$_missing $_f"
+done
+IFS=$_ifs
+if [ -n "$_fields" ] && [ -z "$_missing" ]; then
+    pass "every field the check requires is in the prompt's Build spec ($_fields)"
+else
+    fail "fields the check requires but the prompt never asks for:${_missing:- (none parsed)}"
+fi
 
 printf '\n── Not a repo change, or nothing to check against\n'
 check "a host-action plan is n/a" "n/a (Action: host-action)" 's/^- \*\*Action:\*\* repo-change/- **Action:** host-action/'
