@@ -283,7 +283,7 @@ workbench   :17 fleet-builder.timer (root): oldest ready Todo issue, agent/fleet
               -> (a fault) newest plan not repo-change: wait; Build check not passed: hand back, no attempt
               -> attempt recorded -> as autobuilder: worktree builder/fleet-<n> from origin/main
               -> claude -p (Opus, high effort; file tools only, no MCP) -> diff limits -> unit tests
-              -> (a fault) its new tests fail on main -> CI lint -> rig_loop.sh
+              -> (a fault) its new tests fail on main -> CI lint -> rig_loop.sh (main's copy, on this tree)
               -> rig_loop.sh --revert-check (reported in the PR, never failing)
               -> draft PR "fix(fleet#<n>): …"   or, after 2 failures / a decline / 2 kills,
                  draft PR "[hand-back] fleet#<n>: …" (an empty commit; reasons + last diff in the body)
@@ -459,6 +459,18 @@ leave-behind can be a deliberate one-way change, and that is a review call
 ([ROLLBACK.md](ROLLBACK.md#3-flagging-it-before-the-merge) § 3). The checks
 share one budget, `builder_revert_timeout_seconds`, which is added to
 `TimeoutStartSec`.
+
+**The rig that judges an attempt is main's (2026-12-12, PER-234).** The model
+may edit `tests/`, so the harness never runs the worktree's rig. It exports
+`tests/rig_loop.sh`, `tests/lib/rig_snapshot.sh` and `tests/lib/no_vault_pass.sh`
+from the attempt's base commit into `<job>/judge`, and runs
+`rig_loop.sh --tree <worktree>`, for the rig and the revert check. A missing or
+malformed base fails the attempt as a rig error. A PR whose change edits one of
+those files opens with "This change edits the rig that judges it": main's rig
+judged it, and the edit was never run. A new file `rig_loop.sh` reads must be
+added to `RIG_JUDGE_FILES` in `fleet_builder_run.sh.j2`, or every attempt's rig
+fails, closed. **Deploy order:** main's `rig_loop.sh` must know `--tree` before
+the run script reaches the workbench; both are in the same merge.
 
 **Every PR ends with how to deploy it, and how to tell it worked (2026-12-02).**
 The section is derived from the paths the change touches, never written by the

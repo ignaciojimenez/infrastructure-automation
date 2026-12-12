@@ -202,12 +202,22 @@ reported "not checked" and never kills the attempt. Cost: about 5 min for the
 base rig (measured on 2026-12-12), an estimated 8 to 12 min for a function,
 longer for a heavy first converge.
 
-**A gap that predates this:** `tests/` is not a forbidden path, so an attempt
-may edit `tests/rig_loop.sh` and `tests/lib/rig_snapshot.sh`, and the rig's
-PASS and the revert verdict then come from a script the model changed. A
-reviewer sees it only in the diff. Running main's copies of the two files
-closes it; not built. The rig's limits carry over: it is Debian on
-x86 with a fake vault. It cannot see Pi hardware, OPNsense or real data
+**The rig is main's, not the attempt's (PER-234, 2026-12-12).** `tests/` is
+not a forbidden path, because an attempt must add tests, so an attempt could
+once edit `tests/rig_loop.sh` or `tests/lib/rig_snapshot.sh` and be judged by
+its own copy. The harness now exports those two and `tests/lib/no_vault_pass.sh`
+from the commit the attempt started from (`$JOB/base`), and runs that copy with
+`--tree <worktree>`: main's rig converging the attempt's tree, for the rig PASS
+and the revert check alike. A base it cannot read fails the attempt as a rig
+error; the worktree's copy is never run instead. A change that edits one of
+these files says so in the first line of its PR, because its own edit was
+never run. Still open: the attempt's code runs as the builder account (its
+unit tests, Ansible plugins and lookups in the converge), so a deliberately
+hostile change could tamper with the judge while it runs; closing that needs
+the rig under an account of its own. The unit verdict has the same gap: the
+worktree's `tests/run_unit_tests.sh` judges the attempt (PER-237).
+
+The rig's limits carry over: it is Debian on x86 with a fake vault. It cannot see Pi hardware, OPNsense or real data
 (ARCHITECTURE_DECISIONS.md, § Test Environments).
 
 ## 4. Who does what
