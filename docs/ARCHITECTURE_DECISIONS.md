@@ -294,7 +294,8 @@ set — see `docs/BACKUP_AND_RECOVERY.md`.
   on VLAN 100 is routed like a laptop on VLAN 80. Unbound resolves out-of-zone
   CNAME hops itself, so a chain's CDN zones are listed too; a service that ends
   in a general-purpose CDN (Tubi → CloudFront/Akamai) is not routed rather than
-  routed by luck. See [NETWORK.md](NETWORK.md#per-domain-exit-by-country-spain-2026-12-07-us-2026-12-13).
+  routed by luck; enumerating Tubi's CDN names was tried and removed, and the
+  resolver change that would fix it is PER-242. See [NETWORK.md](NETWORK.md#per-domain-exit-by-country-spain-2026-12-07-us-2026-12-13).
 
 - **Geo-locked domains exit via Spain, selected by DNS (2026-12-07).** A Dnsmasq
   domain entry fills the alias `ES_routed` from the answers clients receive; a

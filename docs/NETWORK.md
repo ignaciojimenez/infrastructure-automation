@@ -312,8 +312,14 @@ client ──TCP──▶ floating rule 127: USED_LAN_NETS → ES_routed, gatewa
   service whose chain ends in a general-purpose CDN (`cloudfront.net`,
   `akamai.net`) cannot use this design** — listing those zones would move much
   of the internet. Pluto qualifies because its geo check (`boot.pluto.tv`) and
-  front page resolve inside `pluto.tv`; Tubi does not (its API CNAMEs into
-  CloudFront and Akamai), so it is not routed.
+  front page resolve inside `pluto.tv`; Tubi does not, so it is not routed.
+  Listing Tubi's CDN names was tried and removed (2026-12-13): each Tubi host
+  is its own CloudFront or Akamai distribution, and its `*-multi-cdn` names
+  re-steer between them per lookup, so the list never converges. The cause is
+  in Unbound itself (1.26.2 cuts a forwarder's CNAME chain after the first
+  hop, by design, with no setting to change it). The fix is for the resolver
+  that fills the alias to also answer the client; options and evidence are in
+  PER-242.
 - **Adding a domain takes two GUI entries:** a Dnsmasq *Domains* entry (upstream
   `10.64.0.1`, the country's alias) and an Unbound *Query Forwarding* entry to
   `127.0.0.1:53053`. Check its chain first: `dig +noall +answer <host>`; every
