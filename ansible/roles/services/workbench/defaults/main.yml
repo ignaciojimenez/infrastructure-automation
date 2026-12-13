@@ -195,16 +195,24 @@ workbench_login_probe_path: /usr/local/lib/claude-remote-control/login_probe.sh
 # Hourly, off the hour. The unit also runs the probe before every start.
 workbench_login_probe_oncalendar: "*-*-* *:05:00"
 
-# The builder's Claude token's end (PER-235). A `claude setup-token` lasts one
-# year by the docs, and nothing reports when it was made, so the issue date is
-# recorded with the token (workbench_anthropic_token_issued, group_vars) and
-# check_claude_token.sh pages this many days before issue + lifetime. Thirty,
-# not the login's ten: rotating it takes a vault edit and a deploy.
+# The builder's Claude token's end (PER-235). A `claude setup-token` asks for
+# 31536000 seconds (Claude Code 2.1.332's source), and nothing reports when it
+# was made, so the issue date is recorded with the token
+# (workbench_anthropic_token_issued, group_vars) and check_claude_token.sh
+# pages this many days before issue + lifetime. Thirty, not the login's ten:
+# rotating it takes a vault edit and a deploy.
 workbench_token_lifetime_days: 365
 workbench_token_warn_days: 30
 # Daily, before the morning list; a page repeats on the wrapper's backoff.
 workbench_token_check_hour: "7"
 workbench_token_check_minute: "41"
+# A date cannot see a token revoked or ended early, so a probe asks Anthropic
+# daily, ten minutes before the check reads its answer. 26 hours lets one run
+# be late without paging; a probe that stopped running pages the next day.
+builder_token_probe_path: "{{ builder_lib_dir }}/token_probe.sh"
+builder_token_probe_state_dir: /var/lib/fleet-builder-token
+builder_token_probe_oncalendar: "*-*-* 07:31:00"
+builder_token_probe_max_age_hours: 26
 
 # Heartbeat cadence. Every 15 minutes: Remote Control is only useful if it is
 # actually up, and a box that went quiet after a reboot is the failure mode

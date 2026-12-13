@@ -512,14 +512,30 @@ versions it ran with, so a disagreement explains itself. A failed refresh
 leaves the unit failed (the agent-lxc sweep reports it) and the last build in
 use. Refresh by hand: `sudo systemctl start lint-tools-refresh.service`.
 
-**Rotate the builder's Claude token (PER-235).** The builder's `claude -p`
-runs on a `claude setup-token` credential, which the docs give one year. The
-CLI prints it once and records nothing, and `claude auth status` gives an end
-date only for a stored login. So its issue date sits next to it in
-`group_vars/workbench.yml` (`workbench_anthropic_token_issued`), and
-`check_claude_token.sh` pages in #home-alerts from 30 days before issue + 365
-days, daily at 07:41. When the token lapses, every attempt fails, and that
-looks like a builder fault. Rotating it, on the laptop:
+**Watch and rotate the builder's Claude token (PER-235).** The builder's
+`claude -p` runs on a `claude setup-token` credential, which asks for one year
+(31536000 s). Nothing can tell when it ends: the CLI shows the end once, on
+the screen that prints the token, and saves nothing; `claude auth status`
+gives an end date only for a stored login; and the API sends none, not even to
+the token's holder (Claude Code 2.1.332's source, and a live call, 2026-12-13).
+So `check_claude_token.sh`, daily at 07:41, pages in #home-alerts on either
+half:
+
+- **Anthropic no longer accepts it.** `fleet-builder-token-probe.timer` runs
+  at 07:31 as `autobuilder`, with the token from the same root-only file the
+  poller hands over, and calls `GET /v1/models`, which runs no inference. It
+  writes `ok`, `rejected <HTTP code> <the API's reason>`, `unreachable` or
+  `missing` to `/var/lib/fleet-builder-token/probe`. This is what catches a
+  token revoked, replaced or ended early, which no date can. A probe older
+  than 26 h pages too.
+- **It nears its end.** The issue date sits next to the token in
+  `group_vars/workbench.yml` (`workbench_anthropic_token_issued`), and the
+  check pages from 30 days before issue + 365 days.
+
+When the token lapses, every attempt fails, and that looks like a builder
+fault. Renewal cannot be automated: a setup-token is made only through the
+browser sign-in, and `CLAUDE_CODE_OAUTH_REFRESH_TOKEN` is a one-time login
+that becomes an ordinary ~30-day stored login. Rotating it, on the laptop:
 
 1. `claude setup-token`, signed in as the account the builder bills to. Copy
    the token it prints.
@@ -530,11 +546,11 @@ looks like a builder fault. Rotating it, on the laptop:
    This writes both env files (`/etc/fleet-builder/claude.env`,
    `/etc/claude-remote-control.env`) and the check. The second file's handler
    restarts Remote Control, so a phone session drops for a moment.
-5. The check's next run logs `ends in 365 days`, and the page clears with a
-   recovery in #home-logging.
-
-The docs describe no way to list or revoke a setup-token, so the old one is
-left to run out.
+5. `sudo systemctl start fleet-builder-token-probe` to probe the new token
+   now. The check's next run logs `ends in 365 days; Anthropic accepted it`,
+   and the page clears with a recovery in #home-logging.
+6. Revoke the old token at `https://claude.ai/settings/claude-code`, the
+   address `claude setup-token` prints under the token.
 
 **Operating it** (as `choco`, with sudo):
 
