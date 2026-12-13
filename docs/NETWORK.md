@@ -45,7 +45,7 @@ Sections `1.`–`13.` under *Confirmed drift and defects* are numbered findings 
 - [VPN](#vpn)
   - [Outbound — Mullvad (12 tunnels)](#outbound--mullvad-12-tunnels)
   - [Failover — and what happens when a group runs out](#failover--and-what-happens-when-a-group-runs-out)
-  - [Per-domain exit: Spain (since 2026-12-07)](#per-domain-exit-spain-since-2026-12-07)
+  - [Per-domain exit by country: Spain (2026-12-07), US (2026-12-13)](#per-domain-exit-by-country-spain-2026-12-07-us-2026-12-13)
   - [Replacing a Mullvad peer (runbook)](#replacing-a-mullvad-peer-runbook)
   - [Inbound — wg1_server (road warrior)](#inbound--wg1_server-road-warrior)
 - [DNS](#dns)
@@ -275,40 +275,74 @@ dpinger transitions put the spells that healed on their own at up to 7 hours and
 the faults that needed a hand at 38 hours or more; the reasoning is in
 `check_wg.sh`'s header.
 
-### Per-domain exit: Spain (since 2026-12-07)
+### Per-domain exit by country: Spain (2026-12-07), US (2026-12-13)
 
-Some content is licensed to Spain only. AS.com's match clips are LaLiga's own player
-(`playerclips.laliga.com`), and its backend answers `403 GeoLicense` to a
-non-Spanish address. Those domains leave through `Mullvad_failover_es`; everything
-else stays on NL.
+Some content is licensed to one country. AS.com's match clips are LaLiga's own
+player (`playerclips.laliga.com`), whose backend answers `403 GeoLicense` to a
+non-Spanish address; Pluto TV redirects a Dutch address to `/intl/`. Those
+domains leave through that country's Mullvad group, **from every home network**;
+everything else keeps its normal exit (NL for VLAN 40/80, WAN for the rest).
 
 ```
-client ──DNS──▶ Unbound ──(sptengine.com, laliga.com)──▶ Dnsmasq 127.0.0.1:53053 ──▶ 10.64.0.1
-                                                          └─ adds every answer to alias ES_routed
-client ──TCP──▶ floating rule 127: HOME_VPN_NETS → ES_routed, gateway Mullvad_failover_es
+client ──DNS──▶ Unbound ──(listed domains)──▶ Dnsmasq 127.0.0.1:53053 ──▶ 10.64.0.1
+                                               └─ adds every answer to alias ES_routed / US_routed
+client ──TCP──▶ floating rule 127: USED_LAN_NETS → ES_routed, gateway Mullvad_failover_es
+                floating rule 128: USED_LAN_NETS → US_routed, gateway Mullvad_failover_us
 ```
 
-- **The alias is filled by the DNS answers clients actually get.** A Dnsmasq
-  domain entry's *Firewall alias* field adds each resolved address to the alias
-  `ES_routed`, subdomains included. The alias is *External (advanced)*, and
-  entries expire after 86400 s. Firewall-side `Host(s)` aliases were rejected:
-  they resolve on their own timer, so a CDN can hand the client a different
-  address, and they take no wildcards.
+| Country | Alias | Rule | Domains |
+|---------|-------|------|---------|
+| Spain | `ES_routed` | 127 | `sptengine.com`, `laliga.com`; LaLiga's CDN chain `edge2befaster.net`, `edge2befaster.io`, `edgetcdn.io` |
+| US | `US_routed` | 128 | `pluto.tv` |
+
+- **The alias is filled by DNS answers.** A Dnsmasq domain entry's *Firewall
+  alias* field adds each address it resolves to the alias, subdomains included.
+  The aliases are *External (advanced)*; entries expire after 86400 s.
+  Firewall-side `Host(s)` aliases were rejected: they resolve on their own
+  timer, so a CDN can hand the client a different address, and they take no
+  wildcards.
+- **Every hop of a CNAME chain must be listed** (found 2026-12-13). Unbound
+  forwards only the listed zone to Dnsmasq and resolves the out-of-zone hops of
+  the chain itself, from its own forwarders or cache. LaLiga's backend is a
+  CNAME into `edge2befaster.net` → `edgetcdn.io`: Unbound handed clients the
+  `usg` edge (`188.64.97.x`) while Dnsmasq had put the `eug` edge
+  (`84.232.23.x`) in the alias, so the clips left via NL and were geo-blocked
+  again. It had worked on 2026-12-07 only because both resolved the same edge.
+  Listing the CDN zones makes Dnsmasq resolve every hop. **The consequence: a
+  service whose chain ends in a general-purpose CDN (`cloudfront.net`,
+  `akamai.net`) cannot use this design** — listing those zones would move much
+  of the internet. Pluto qualifies because its geo check (`boot.pluto.tv`) and
+  front page resolve inside `pluto.tv`; Tubi does not (its API CNAMEs into
+  CloudFront and Akamai), so it is not routed.
 - **Adding a domain takes two GUI entries:** a Dnsmasq *Domains* entry (upstream
-  `10.64.0.1`, alias `ES_routed`) and an Unbound *Query Forwarding* entry to
-  `127.0.0.1:53053`.
-- **The rule is floating** (sequence 127, no interface), like hifipi's, so it
-  loads ahead of the NL rule. The ES tunnels' outbound NAT already covers
-  `HOME_VPN_NETS`.
-- **Side effect:** LaLiga sits on a shared CDN (`edgetcdn.io`). Other sites on
-  the same edge addresses also leave via Spain for up to a day.
-- **Limits:** encrypted DNS (DoH, iCloud Private Relay) bypasses Unbound, so the
-  alias never sees those lookups. If every ES tunnel is down, the group falls to
-  NL1 (tier 4) and the clips are geo-blocked again. Nothing else breaks.
-- **Verified 2026-12-07:** the `/uris` call returned 200 without a proxy, and the
-  clip played in the browser; general traffic still exited at `nl-ams-wg-301`.
-  How each domain was found is in this section's commit message.
-- **To undo:** disable rule 127.
+  `10.64.0.1`, the country's alias) and an Unbound *Query Forwarding* entry to
+  `127.0.0.1:53053`. Check its chain first: `dig +noall +answer <host>`; every
+  zone in it needs both entries.
+- **The rules are floating** (no interface), like hifipi's, so they load ahead
+  of the NL rule, and their source is `USED_LAN_NETS`, so the TV on VLAN 100 and
+  phones on VLAN 20 are covered. For that, **every Mullvad tunnel's outbound NAT
+  covers `USED_LAN_NETS`** (all twelve, widened from `HOME_VPN_NETS` on
+  2026-12-13). NAT only translates what a rule already sent into a tunnel, so
+  this moves no traffic by itself.
+- **Side effect:** shared CDN addresses. Other sites on the same edge addresses
+  (`edgetcdn.io` for Spain, Fastly and CloudFront for `pluto.tv`) also leave via
+  that country for up to a day.
+- **Limits:** encrypted DNS (DoH, iCloud Private Relay, Android Private DNS with
+  a custom host) bypasses Unbound, so the alias never sees those lookups; the
+  port 53 redirect catches only plain DNS. Routing sets the IP address only:
+  app-store region, GPS and account country are out of its reach. If every ES
+  tunnel is down, the group falls to NL1 and the clips are geo-blocked again; if
+  every US tunnel is down, Pluto fails and `check_wg.sh` pages (an enabled rule
+  now routes to `Mullvad_failover_us`). Nothing else breaks.
+- **Verified 2026-12-13:** both LaLiga addresses Unbound returns trace through
+  the ES tunnel (hop 3 `135.136.126.1`) from the laptop (VLAN 80) and from
+  dockassist (VLAN 100, `mtr`); Pluto's `boot.pluto.tv/v4/start` returns
+  `activeRegion: US` from both without a proxy; general traffic still exits at
+  `nl-ams-wg-301` (VLAN 80) and direct WAN (VLAN 100). Pluto decides the
+  country once, at boot: with a US session token, the stitcher and the video
+  segments (`plutotv.net`, not routed) serve to the NL exit, so the video stays
+  off the transatlantic path.
+- **To undo:** disable rule 127 or 128.
 
 ### Replacing a Mullvad peer (runbook)
 
