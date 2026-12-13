@@ -1,0 +1,67 @@
+#!/bin/sh
+# Pages before the builder's Claude token ends (PER-235).
+#
+# Managed by Ansible (roles/services/workbench). Do not edit on the host.
+#
+# The unattended builder runs `claude -p` with a `claude setup-token`
+# credential, which the Claude Code docs give one year. Nothing about the token
+# says when it was made: the CLI prints it once and saves nothing, and
+# `claude auth status` reports an end date only for a stored login. So the
+# issue date is recorded next to the token in the inventory
+# (workbench_anthropic_token_issued), and this counts from it. When the token
+# lapses, every builder attempt fails, and that would look like a builder fault.
+#
+# Exit 0 = more than WARN_DAYS left. Exit 1 = within WARN_DAYS, past the end,
+# or the date is unreadable; enhanced_monitoring_wrapper turns that into a
+# #home-alerts page. Rotation: docs/WORKBENCH.md, "Rotate the builder's Claude
+# token".
+
+set -u
+
+# `-`, not `:-`: a test that sets it empty must see an empty date fail.
+ISSUED="${CLAUDE_TOKEN_ISSUED-{{ workbench_anthropic_token_issued }}}"
+LIFETIME_DAYS={{ workbench_token_lifetime_days }}
+WARN_DAYS={{ workbench_token_warn_days }}
+ROTATE="rotate it: docs/WORKBENCH.md, \"Rotate the builder's Claude token\""
+
+fail() {
+    echo "CRITICAL: $1"
+    exit 1
+}
+
+# Days since 1970-01-01 for a civil date (Howard Hinnant's days_from_civil), in
+# shell arithmetic so it reads the same on Debian and on the laptop's BSD date.
+days_from_civil() {
+    _y=$1 _m=$2 _d=$3
+    [ "$_m" -le 2 ] && _y=$((_y - 1))
+    _era=$((_y / 400))
+    _yoe=$((_y - _era * 400))
+    _mp=$(((_m + 9) % 12))
+    _doy=$(((153 * _mp + 2) / 5 + _d - 1))
+    _doe=$((_yoe * 365 + _yoe / 4 - _yoe / 100 + _doy))
+    echo $((_era * 146097 + _doe - 719468))
+}
+
+case "$ISSUED" in
+    [0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]) ;;
+    *) fail "the builder's Claude token issue date '$ISSUED' is not YYYY-MM-DD; set workbench_anthropic_token_issued" ;;
+esac
+# Strip one leading zero: "09" in $(( )) is an invalid octal number.
+Y=${ISSUED%%-*}
+M=${ISSUED#*-}; M=${M%-*}; M=${M#0}
+D=${ISSUED##*-}; D=${D#0}
+{ [ "$M" -ge 1 ] && [ "$M" -le 12 ] && [ "$D" -ge 1 ] && [ "$D" -le 31 ]; } \
+    || fail "the builder's Claude token issue date '$ISSUED' is not a real date; set workbench_anthropic_token_issued"
+
+TODAY=$(($(date +%s) / 86400))
+ENDS=$(($(days_from_civil "$Y" "$M" "$D") + LIFETIME_DAYS))
+LEFT=$((ENDS - TODAY))
+
+if [ "$LEFT" -le 0 ]; then
+    fail "the builder's Claude token (issued $ISSUED) reached its one-year end $((-LEFT)) day(s) ago; every builder attempt fails until you $ROTATE"
+fi
+if [ "$LEFT" -le "$WARN_DAYS" ]; then
+    fail "the builder's Claude token (issued $ISSUED) ends in $LEFT day(s); $ROTATE"
+fi
+echo "OK: the builder's Claude token (issued $ISSUED) ends in $LEFT days"
+exit 0

@@ -512,6 +512,30 @@ versions it ran with, so a disagreement explains itself. A failed refresh
 leaves the unit failed (the agent-lxc sweep reports it) and the last build in
 use. Refresh by hand: `sudo systemctl start lint-tools-refresh.service`.
 
+**Rotate the builder's Claude token (PER-235).** The builder's `claude -p`
+runs on a `claude setup-token` credential, which the docs give one year. The
+CLI prints it once and records nothing, and `claude auth status` gives an end
+date only for a stored login. So its issue date sits next to it in
+`group_vars/workbench.yml` (`workbench_anthropic_token_issued`), and
+`check_claude_token.sh` pages in #home-alerts from 30 days before issue + 365
+days, daily at 07:41. When the token lapses, every attempt fails, and that
+looks like a builder fault. Rotating it, on the laptop:
+
+1. `claude setup-token`, signed in as the account the builder bills to. Copy
+   the token it prints.
+2. `ansible-vault edit ansible/inventory/group_vars/all/vault.yml`, and replace
+   `vault_anthropic_builder_token`.
+3. Set `workbench_anthropic_token_issued` to today's date, in the same commit.
+4. `ansible-playbook ansible/playbooks/services.yml --limit workbench-lxc --tags workbench`.
+   This writes both env files (`/etc/fleet-builder/claude.env`,
+   `/etc/claude-remote-control.env`) and the check. The second file's handler
+   restarts Remote Control, so a phone session drops for a moment.
+5. The check's next run logs `ends in 365 days`, and the page clears with a
+   recovery in #home-logging.
+
+The docs describe no way to list or revoke a setup-token, so the old one is
+left to run out.
+
 **Operating it** (as `choco`, with sudo):
 
 ```sh

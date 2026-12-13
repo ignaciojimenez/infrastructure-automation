@@ -69,3 +69,9 @@ workbench_remote_control_enabled: true
 workbench_gh_user: ignaciojimenez-builder
 workbench_gh_token: "{{ vault_builder_gh_token }}"
 workbench_anthropic_token: "{{ vault_anthropic_builder_token }}"
+# The day that token was made with `claude setup-token` (PER-235): it lasts a
+# year, and nothing else records when it began. Not a secret. Change it in the
+# same commit as the token. 2026-09-24 is when it was first vaulted (1f65632);
+# no rotation since is recorded, so the real date can only be later, which
+# makes the page early, never late.
+workbench_anthropic_token_issued: "2026-09-24"

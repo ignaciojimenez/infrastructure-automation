@@ -657,6 +657,39 @@
     - alert_token is defined and alert_token != ''
   tags: [workbench, monitoring, cron]
 
+- name: Deploy the builder Claude token check
+  become: true
+  ansible.builtin.template:
+    src: check_claude_token.sh.j2
+    dest: "{{ scripts_dir }}/check_claude_token.sh"
+    owner: "{{ infrastructure_user }}"
+    group: "{{ infrastructure_user }}"
+    mode: '0755'
+  tags: [workbench, monitoring]
+
+# PER-235. It reads a date, not the token, so it runs as the infrastructure
+# user like every other check here.
+- name: Configure the builder Claude token check cron job
+  become: true
+  ansible.builtin.cron:
+    name: "Builder Claude token end date"
+    hour: "{{ workbench_token_check_hour }}"
+    minute: "{{ workbench_token_check_minute }}"
+    job: >
+      {{ scripts_dir }}/enhanced_monitoring_wrapper
+      --monitoring-name=workbench_claude_token
+      --heartbeat-interval=daily
+      --notify-fixed=true
+      {{ logging_token }}
+      {{ alert_token }}
+      {{ scripts_dir }}/check_claude_token.sh
+      >> {{ logs_dir }}/check_claude_token.log 2>&1
+    user: "{{ infrastructure_user }}"
+  when:
+    - logging_token is defined and logging_token != ''
+    - alert_token is defined and alert_token != ''
+  tags: [workbench, monitoring, cron]
+
 # ============================================================
 # Unattended builder (PER-85 part 2)
 #
