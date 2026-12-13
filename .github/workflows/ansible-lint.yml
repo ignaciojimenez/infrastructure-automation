@@ -78,7 +78,7 @@ jobs:
   # Ansible on Linux. It merged green, and for a day every builder attempt then
   # failed "unit tests failed" and blamed its own fix (104c258).
   #
-  # debian:trixie because that is the builder's OS. tests/run_unit_tests.sh
+  # debian:trixie because that is the builder's OS. scripts/ci/run_unit_tests.sh
   # calls each suite with `sh`, which is dash here and on the builder (bash on
   # the laptop), and date, awk and ps are Debian's, not BSD's.
   unit:
@@ -130,12 +130,12 @@ jobs:
       # denied" means something else as root. HOME is set because the
       # container's is root's, and Ansible writes under it. The token is not
       # in this step's environment: the suites need none.
-      - name: Unit suites (tests/run_unit_tests.sh)
+      - name: Unit suites (scripts/ci/run_unit_tests.sh)
         run: |
           useradd --create-home tester
           chown -R tester .
           runuser -u tester -- env HOME=/home/tester PATH="$PATH" \
-            sh tests/run_unit_tests.sh
+            sh scripts/ci/run_unit_tests.sh
 
   # Its own job, after both, so a red main is announced whichever job turned
   # it red.

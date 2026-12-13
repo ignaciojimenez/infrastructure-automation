@@ -89,6 +89,7 @@ GIT_EMAIL="{{ builder_git_email }}"
 # The rig's own scripts, taken from main for every run (see "The judge").
 RIG_JUDGE_FILES="tests/rig_loop.sh tests/lib/rig_snapshot.sh tests/lib/no_vault_pass.sh"
 LINT=scripts/ci/lint.sh
+UNIT=scripts/ci/run_unit_tests.sh
 
 WT="$WORKTREES/$REF"
 
@@ -262,7 +263,7 @@ Your job is the plan's "## Build spec": make the SMALLEST change to the files
 it lists under Change that removes what Must stop describes and keeps what
 Must keep describes, and nothing it lists as Out of scope. Add or adjust a
 unit test under tests/unit/ that reproduces Must stop and fails without your
-change, and that checks Must keep still holds (see tests/run_unit_tests.sh
+change, and that checks Must keep still holds (see scripts/ci/run_unit_tests.sh
 and tests/lib/ for the conventions). The harness runs every tests/unit/*_test.sh
 you added or changed against main as it was before your change, and rejects
 the attempt unless at least one of them fails there on an assertion: a ✗ line
@@ -271,7 +272,7 @@ fault, and one that crashes on main proves nothing.
 
 Rules:
 - You cannot run commands. After you finish, the harness runs
-  tests/run_unit_tests.sh, then CI's lint (scripts/ci/lint.sh: ansible-lint,
+  scripts/ci/run_unit_tests.sh, then CI's lint (scripts/ci/lint.sh: ansible-lint,
   playbook syntax, Jinja syntax, and shellcheck on everything under tests/),
   then converges a disposable container with the repository's playbooks.
   Write code you expect to pass all three; a test with an unused variable or
@@ -306,12 +307,12 @@ this repository filed the task below; its description is the specification.
 
 Your job: make the SMALLEST change to files in this repository that does what
 the task asks, and add or adjust a unit test under tests/unit/ that proves it
-when that is practical (see tests/run_unit_tests.sh and tests/lib/ for the
+when that is practical (see scripts/ci/run_unit_tests.sh and tests/lib/ for the
 conventions). Follow the conventions in AGENTS.md and AGENT_INSTRUCTIONS.md.
 
 Rules:
 - You cannot run commands. After you finish, the harness runs
-  tests/run_unit_tests.sh, then CI's lint (scripts/ci/lint.sh: ansible-lint,
+  scripts/ci/run_unit_tests.sh, then CI's lint (scripts/ci/lint.sh: ansible-lint,
   playbook syntax, Jinja syntax, and shellcheck on everything under tests/),
   then converges a disposable container with the repository's playbooks.
   Write code you expect to pass all three; a test with an unused variable or
@@ -462,7 +463,11 @@ unit_failed() {
     fail 3 "$r" "$JOB/unit_failed.txt"
 }
 
-env -u CLAUDE_CODE_OAUTH_TOKEN sh tests/run_unit_tests.sh > "$JOB/unit.log" 2>&1 || unit_failed
+# The runner is main's: scripts/ci/ is a forbidden path, checked above, so an
+# attempt cannot make the runner that judges it exit 0. Until PER-237 it was
+# tests/run_unit_tests.sh, the attempt's to edit. It runs the attempt's suites,
+# new ones included; a suite the attempt weakened is still the attempt's.
+env -u CLAUDE_CODE_OAUTH_TOKEN sh "$UNIT" > "$JOB/unit.log" 2>&1 || unit_failed
 
 # ── A fault's new tests must fail on main ─────────────────────────────────
 #
