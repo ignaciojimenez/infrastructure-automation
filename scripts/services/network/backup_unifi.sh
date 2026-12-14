@@ -95,26 +95,41 @@ elif [ "$silent_mode" == "true" ] && [ -z "$recipient" ]; then
   exit 1
 fi
 
-# The Network application's autobackups live inside UniFi OS Server's rootless
-# podman container (user uosserver), at the path the Debian package uses, so
-# they are read through `podman exec`, not from this host's filesystem.
-# Overridable for tests/unit/backup_unifi_test.sh only.
-UNIFI_BACKUP_DIR="${UNIFI_BACKUP_DIR:-/var/lib/unifi/backup/autobackup}"
-TEMP_DIR="/tmp/unifi_backup_$(date +%Y%m%d_%H%M%S)"
-BACKUP_FILE="/tmp/unifi_backup_$(date +%Y%m%d_%H%M%S).tar.gz"
-META_FILE="${UNIFI_BACKUP_DIR}/autobackup_meta.json"
-
 # Runs a command in the container, where the backups are. Rootless podman
 # needs a working directory the uosserver user can read.
 at_backups() {
   (cd /tmp && sudo -u uosserver podman exec uosserver "$@")
 }
 
+# The Network application's autobackups live inside UniFi OS Server's rootless
+# podman container (user uosserver), so they are read through `podman exec`,
+# not from this host's filesystem. Where depends on the version:
+#   - 6.0.24 (self-updated 2026-12-12; Network 11.1.61): /data/unifi/data/backup/autobackup.
+#     /var/lib/unifi is still mounted but left empty.
+#   - 5.x, which the role's pin still installs: /var/lib/unifi/backup/autobackup.
+# The first one that exists wins, so a rebuild from the pin keeps working.
+# UNIFI_BACKUP_DIR and UNIFI_BACKUP_CANDIDATES are overridable for
+# tests/unit/backup_unifi_test.sh only.
+UNIFI_BACKUP_CANDIDATES="${UNIFI_BACKUP_CANDIDATES:-/data/unifi/data/backup/autobackup /var/lib/unifi/backup/autobackup}"
+if [ -z "${UNIFI_BACKUP_DIR:-}" ]; then
+  for candidate in ${UNIFI_BACKUP_CANDIDATES}; do
+    if at_backups test -d "${candidate}"; then
+      UNIFI_BACKUP_DIR="${candidate}"
+      break
+    fi
+  done
+fi
+
 # Check if backup directory exists and is accessible (may need sudo)
-if ! at_backups test -d "${UNIFI_BACKUP_DIR}"; then
-  log_msg "${RED}Error: Unifi backup directory not found or not accessible: ${UNIFI_BACKUP_DIR}${NC}"
+if [ -z "${UNIFI_BACKUP_DIR:-}" ] || ! at_backups test -d "${UNIFI_BACKUP_DIR}"; then
+  log_msg "${RED}Error: Unifi backup directory not found or not accessible: ${UNIFI_BACKUP_DIR:-none of ${UNIFI_BACKUP_CANDIDATES}}${NC}"
   exit 1
 fi
+log_msg "Autobackup directory: ${UNIFI_BACKUP_DIR}"
+
+TEMP_DIR="/tmp/unifi_backup_$(date +%Y%m%d_%H%M%S)"
+BACKUP_FILE="/tmp/unifi_backup_$(date +%Y%m%d_%H%M%S).tar.gz"
+META_FILE="${UNIFI_BACKUP_DIR}/autobackup_meta.json"
 
 # Create temp directory for backup
 mkdir -p "${TEMP_DIR}" || {
