@@ -48,7 +48,7 @@ chmod +x "$WORK/bin/curl"
 
 TOKEN="sk-ant-oat01-test-not-a-real-token"
 run_probe() {  # <codes, space-separated> [token]
-    printf '%s\n' $1 > "$WORK/codes"
+    printf '%s\n' "$1" | tr ' ' '\n' > "$WORK/codes"
     rm -f "$WORK/n" "$WORK/calls" "$WORK/state/probe" 2>/dev/null
     out=$(STUB_WORK="$WORK" PATH="$WORK/bin:$PATH" \
         CLAUDE_CODE_OAUTH_TOKEN="${2-$TOKEN}" \
@@ -69,13 +69,13 @@ printf '\n── What Anthropic answered is what the line says\n'
 printf '%s\n' '{"data":[]}' > "$WORK/body"
 run_probe 200
 expect_line "200: ok" "[0-9]* ok"
-[ "$rc" = 0 ] && [ "$calls" = 1 ] && pass "one call, exit 0" || fail "rc=$rc calls=$calls"
+if [ "$rc" = 0 ] && [ "$calls" = 1 ]; then pass "one call, exit 0"; else fail "rc=$rc calls=$calls"; fi
 
 printf '%s\n' '{"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired. Please obtain a new token or refresh your existing token."},"request_id":"req_x"}' > "$WORK/body"
 run_probe 401
 expect_line "401: rejected, with the API's own reason" \
     "[0-9]* rejected 401 authentication_error: OAuth token has expired. Please obtain a new token or refresh your existing token."
-[ "$calls" = 1 ] && pass "a rejection is an answer: no retry" || fail "401 retried: $calls calls"
+if [ "$calls" = 1 ]; then pass "a rejection is an answer: no retry"; else fail "401 retried: $calls calls"; fi
 
 printf '%s\n' '{"type":"error","error":{"type":"permission_error","message":"say \"hi\"\n\u0007bell"}}' > "$WORK/body"
 run_probe 403
@@ -98,12 +98,12 @@ expect_line "timeouts: unreachable with curl's exit" "[0-9]* unreachable 000/cur
 printf '%s\n' '{"data":[]}' > "$WORK/body"
 run_probe "529 200"
 expect_line "one overload, then 200: ok" "[0-9]* ok"
-[ "$calls" = 2 ] && pass "retried once" || fail "calls=$calls"
+if [ "$calls" = 2 ]; then pass "retried once"; else fail "calls=$calls"; fi
 
 printf '\n── No token\n'
 run_probe 200 ''
 expect_line "empty CLAUDE_CODE_OAUTH_TOKEN: missing" "[0-9]* missing"
-[ "$calls" = 0 ] && pass "no call without a token" || fail "called $calls times"
+if [ "$calls" = 0 ]; then pass "no call without a token"; else fail "called $calls times"; fi
 
 printf '\n── The token stays out of argv\n'
 run_probe 200
@@ -112,10 +112,16 @@ if grep '^ARGV:' "$WORK/calls" | grep -qF "$TOKEN"; then
 else
     pass "not in curl's arguments"
 fi
-grep -qxF "STDIN: Authorization: Bearer $TOKEN" "$WORK/calls" &&
-    pass "sent as a header on stdin" || fail "header not on stdin: $(cat "$WORK/calls")"
-grep '^ARGV:' "$WORK/calls" | grep -qF -- '-H @-' &&
-    pass "curl reads headers from stdin (-H @-)" || fail "no -H @-"
+if grep -qxF "STDIN: Authorization: Bearer $TOKEN" "$WORK/calls"; then
+    pass "sent as a header on stdin"
+else
+    fail "header not on stdin: $(cat "$WORK/calls")"
+fi
+if grep '^ARGV:' "$WORK/calls" | grep -qF -- '-H @-'; then
+    pass "curl reads headers from stdin (-H @-)"
+else
+    fail "no -H @-"
+fi
 
 printf '\n── A line it cannot write fails the unit\n'
 chmod a-w "$WORK/state"
