@@ -160,7 +160,10 @@ characters, one special; into the password manager) → Terms of Service →
 Finish. Then turn **auto-update off** for UniFi OS and Network: Network →
 Settings → Control Plane → Updates, open each row, untick Auto-Update, Apply
 Changes. It stayed off through the restore and restarts, in the rehearsal
-and at the cutover. Every server restart ends the console session, so step
+and at the cutover. **Off only until the rebuild is done:** step 10 turns it
+back on, and on is the steady state. A self-update is expected, not drift;
+whatever breaks on a new version gets fixed to cope with it (PER-239: 6.0.24
+moved the autobackups). Every server restart ends the console session, so step
 9's backup test needs a fresh owner login.
 
 ### 5. Restore
