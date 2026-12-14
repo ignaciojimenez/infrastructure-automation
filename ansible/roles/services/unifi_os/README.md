@@ -34,7 +34,7 @@ Seen on the PER-178 spike VM and at the cutover, not read from docs:
 | Fact | Value |
 |---|---|
 | Installer | `uos-installer --non-interactive` (also `--web-port`, `--network-mode slirp4nets\|pasta`, `--uninstall`); fetched from Ubiquiti's firmware API and checked against its `sha256_checksum` |
-| Runs as | podman container `uosserver` (pasta networking), `uosserver.service`, CLI `uosserver`. The Network app's files are inside the container, autobackups at `/var/lib/unifi/backup/autobackup`: `cd /tmp && sudo -u uosserver podman exec uosserver ls -l /var/lib/unifi/backup/autobackup` |
+| Runs as | podman container `uosserver` (pasta networking), `uosserver.service`, CLI `uosserver`. The Network app's files are inside the container. Autobackups are at `/data/unifi/data/backup/autobackup` from 6.0.24 on, and at `/var/lib/unifi/backup/autobackup` on 5.x, which the pin installs. `backup_unifi` uses whichever exists: `cd /tmp && sudo -u uosserver podman exec uosserver ls -l /data/unifi/data/backup/autobackup` |
 | Ports | web **11443** (container 443), inform **8080**, plus 3478/udp, 5514/udp, 6789, 8444, 8880-8882, 9543, 10003/udp |
 | First run | name → Next → **Proceed Without a UI Account** → console password (12+ characters, one special) + **Terms of Service** → Finish. It ends at "Setup Complete!" and restores nothing |
 | Restore | Network → Settings → Control Plane → Backups → **Upload & Restore** takes a `.unf`. The import skips every controller account (`SKIP_ADMINISTRATOR_USERS_AND_BACKUP_UISETTINGS`) |
@@ -108,7 +108,7 @@ The newest autobackup, unless the controller changed since. From the old VM,
 if it still boots; checksum both ends:
 
 ```sh
-F=$(ssh unifi "cd /tmp && sudo -u uosserver podman exec uosserver sh -c 'ls -1t /var/lib/unifi/backup/autobackup/*.unf | head -n 1'")
+F=$(ssh unifi "cd /tmp && sudo -u uosserver podman exec uosserver sh -c 'ls -1t /data/unifi/data/backup/autobackup/*.unf /var/lib/unifi/backup/autobackup/*.unf 2>/dev/null | head -n 1'")
 ssh unifi "cd /tmp && sudo -u uosserver podman exec uosserver sha256sum $F"
 (umask 077; ssh unifi "cd /tmp && sudo -u uosserver podman exec uosserver cat $F" > $D/restore.unf); shasum -a 256 $D/restore.unf
 ```

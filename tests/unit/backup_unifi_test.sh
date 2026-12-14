@@ -103,6 +103,32 @@ run; rc=$?
 check "no .unf: exits non-zero" [ "$rc" -ne 0 ]
 check "no .unf: says so" grep -q 'No backup files found' "$WORK/out"
 
+# Where the autobackups are depends on the version: UniFi OS Server 6.0.24
+# keeps them under /data and leaves /var/lib/unifi empty (seen on the VM on
+# 2026-12-14); 5.x, which the role's pin installs, keeps the old path.
+printf '\n── Which autobackup directory, by UniFi OS version\n'
+unset UNIFI_BACKUP_DIR
+mkdir -p "$WORK/v6" "$WORK/v5"
+UNIFI_BACKUP_CANDIDATES="$WORK/v6 $WORK/v5"
+export UNIFI_BACKUP_CANDIDATES
+V6=$(printf 'autobackup_11.1.61_20261214_0200_%s000.unf' $((now - 3600)))
+V5=$(printf 'autobackup_10.6.109_20261213_0200_%s000.unf' $((now - 7200)))
+touch "$WORK/v6/$V6" "$WORK/v5/$V5"
+
+run
+check "both layouts: ships the 6.x file" archived "$V6 "
+check "both layouts: says which directory" grep -q "Autobackup directory: $WORK/v6" "$WORK/out"
+
+rm -rf "$WORK/v6"
+run
+check "5.x layout only (a rebuild from the pin): ships its file" archived "$V5 "
+
+rm -rf "$WORK/v5"
+run; rc=$?
+check "neither layout: exits non-zero" [ "$rc" -ne 0 ]
+check "neither layout: names both paths it tried" grep -q "none of $WORK/v6 $WORK/v5" "$WORK/out"
+check "neither layout: nothing handed to do_backup" [ ! -f "$WORK/archived" ]
+
 printf '\n'
 [ "$failures" -eq 0 ] && { printf '✅ backup_unifi: all checks passed\n'; exit 0; }
 printf '❌ backup_unifi: %s check(s) failed\n' "$failures"
