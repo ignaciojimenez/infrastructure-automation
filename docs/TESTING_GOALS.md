@@ -50,16 +50,19 @@ playbook; it does not take its effect off the host, and converging main again
 never removes what main has stopped mentioning
 ([ROLLBACK.md](ROLLBACK.md#what-a-revert-does-not-undo)).
 
-**Status: built 2026-12-06, not yet proven live.** `rig_loop.sh --revert-check
-<base>` converges `<base>`, then the change, then `<base>` again on one fresh
-container, and prints what the change left that the second converge did not
-remove. Unit-tested with stubs (`tests/unit/rig_revert_check_test.sh`); the live
-acceptance on CT 199 is `tests/revert_check_acceptance.sh`, still to run.
+**Status: built 2026-12-06, proven live 2026-12-12 (PER-221).** `rig_loop.sh
+--revert-check <base>` converges `<base>`, then the change, then `<base>` again
+on one fresh container, and prints what the change left that the second
+converge did not remove. Unit-tested with stubs
+(`tests/unit/rig_revert_check_test.sh`). The live acceptance,
+`tests/revert_check_acceptance.sh` on CT 199, passed all three cases. The
+planted change left exactly its cron entry and its file behind; the control and
+the tombstones left nothing. No list had an extra entry, so a real converge
+makes no snapshot noise.
 
 | Missing | |
 |---|---|
-| A live run | `tests/revert_check_acceptance.sh` on the workbench: until it passes, nobody knows how much snapshot noise a real converge makes |
-| The builder runs it | not wired: no `## Roll back` section in the PR yet (ROLLBACK.md § 3, next increment) |
+| The builder runs it, live | wired 2026-12-12 (the PR's `## Roll back` section, ROLLBACK.md § 3) and unit-tested, but no real builder attempt has run it yet |
 | Mode, ownership, data | the snapshot hashes content only, under `/etc`, `/usr/local`, `/opt` and `scripts_dir`; see `tests/lib/rig_snapshot.sh` for every blind spot |
 
 ## Goal 2 — A quick throwaway host to try something on

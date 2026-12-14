@@ -143,7 +143,7 @@ like any other cleanup.
 
 ## 3. Flagging it before the merge
 
-**The rig revert check (built 2026-12-06, not yet proven live).**
+**The rig revert check (built 2026-12-06, proven live 2026-12-12, PER-221).**
 `tests/rig_loop.sh --revert-check <base>` runs on one fresh container:
 
 1. Converge `<base>` (main as it was at the start of the attempt, exported
@@ -294,11 +294,12 @@ issue. It took 15.4 min on 2026-12-12: three runs of about 5 min each (cwwk's
 
 ---
 
-## First increment: candidate Linear issue (not filed)
+## First increment: the Linear issue (filed and done as PER-221)
 
 **Built 2026-12-06 on `feat/rig-revert-check`**: `rig_loop.sh --revert-check`,
 `tests/lib/rig_snapshot.sh`, the stubbed unit test and the live acceptance
-script. The acceptance test below has **not** been run.
+script. Filed and done as PER-221: the acceptance passed on CT 199 on
+2026-12-12, with nothing left behind beyond the planted entries.
 
 **Title:** Rig: prove a revert returns a host to main (`rig_loop.sh --revert-check <base>`)
 
