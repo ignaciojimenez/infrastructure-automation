@@ -1,0 +1,81 @@
+#!/bin/sh
+# Asks Anthropic whether it still accepts the builder's Claude token — PER-235
+#
+# Managed by Ansible (roles/services/workbench). Do not edit on the host.
+#
+# The dated check (check_claude_token.sh) warns ahead of the token's one-year
+# end, but only from a recorded issue date: a token revoked, replaced or ended
+# early keeps that check green while every builder attempt fails. Nothing on
+# the machine can tell: `claude auth status` and the API's headers carry no end
+# date for a setup-token (Claude Code 2.1.332's own source, and a live call on
+# 2026-12-13). So this asks: GET /v1/models, which lists models and runs no
+# inference, with the token the builder uses, as the account that uses it.
+#
+# Runs as {{ builder_run_user }} from fleet-builder-token-probe.timer, the token
+# coming from the unit's EnvironmentFile, which systemd reads as root, as the
+# poller does before every attempt. It writes one line for the check (run by
+# cron as the infrastructure user) to read:
+#
+#   <checked epoch> ok
+#   <checked epoch> rejected <HTTP code> <the API's error type: message>
+#   <checked epoch> unreachable <curl exit or HTTP code, per attempt>
+#   <checked epoch> missing
+#
+# Exit 0 unless the line cannot be written: a rejected token is a fact to
+# report, and the check is what pages.
+
+set -u
+
+STATE_DIR="${TOKEN_PROBE_STATE_DIR:-{{ builder_token_probe_state_dir }}}"
+URL="${TOKEN_PROBE_URL:-https://api.anthropic.com/v1/models?limit=1}"
+ATTEMPTS="${TOKEN_PROBE_ATTEMPTS:-3}"
+PAUSE="${TOKEN_PROBE_PAUSE:-60}"
+
+BODY=$(mktemp) || exit 1
+trap 'rm -f "$BODY"' EXIT
+
+probe() {
+    # The header goes in on stdin: printf is a shell builtin, so the token
+    # never appears in a process's arguments, which any local user can list.
+    printf 'Authorization: Bearer %s\n' "$CLAUDE_CODE_OAUTH_TOKEN" |
+        curl -sS -o "$BODY" -w '%{http_code}' --max-time 20 -H @- \
+            -H 'anthropic-version: 2023-06-01' \
+            -H 'anthropic-beta: oauth-2025-04-20' \
+            "$URL" 2>/dev/null
+}
+
+if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+    result="missing"
+else
+    tries="" n=0
+    while :; do
+        n=$((n + 1))
+        code=$(probe); rc=$?
+        case "$code" in
+            200) result="ok"; break ;;
+            401|403)
+                # One line, no quotes or control characters, and short: it
+                # ends up in a Slack page.
+                why=$(jq -r '"\(.error.type // "unknown"): \(.error.message // "")"' "$BODY" 2>/dev/null |
+                    tr -c '[:alnum:][:space:].,:;_()/-' ' ' | tr -s ' \n\t' ' ' | cut -c1-200 | sed 's/ *$//')
+                result="rejected $code ${why:-no error body}"
+                break ;;
+        esac
+        # 429, 5xx, a timeout or no route: not an answer about the token.
+        tries="$tries ${code:-000}/curl$rc"
+        if [ "$n" -ge "$ATTEMPTS" ]; then
+            result="unreachable$tries"
+            break
+        fi
+        sleep "$PAUSE"
+    done
+fi
+
+# Written whole and renamed, so the check never reads half a line.
+tmp="$STATE_DIR/.probe.$$"
+if printf '%s %s\n' "$(date +%s)" "$result" > "$tmp" && mv -f "$tmp" "$STATE_DIR/probe"; then
+    exit 0
+fi
+rm -f "$tmp"
+echo "cannot write $STATE_DIR/probe" >&2
+exit 1

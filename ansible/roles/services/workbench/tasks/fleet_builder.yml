@@ -257,6 +257,19 @@
   no_log: true
   tags: [workbench, builder]
 
+# PER-235: asks Anthropic daily whether it still accepts the token above.
+# Root-owned, run as {{ builder_run_user }}: the account executes it but cannot
+# rewrite it.
+- name: Deploy the builder Claude token probe
+  become: true
+  ansible.builtin.template:
+    src: builder_token_probe.sh.j2
+    dest: "{{ builder_token_probe_path }}"
+    owner: root
+    group: root
+    mode: '0755'
+  tags: [workbench, builder]
+
 - name: Deploy the builder units
   become: true
   ansible.builtin.template:
@@ -270,6 +283,8 @@
     - fleet-builder.timer
     - fleet-builder-isolation.service
     - fleet-builder-isolation.timer
+    - fleet-builder-token-probe.service
+    - fleet-builder-token-probe.timer
   register: builder_units
   tags: [workbench, builder]
 
@@ -283,4 +298,5 @@
   loop:
     - fleet-builder.timer
     - fleet-builder-isolation.timer
+    - fleet-builder-token-probe.timer
   tags: [workbench, builder]

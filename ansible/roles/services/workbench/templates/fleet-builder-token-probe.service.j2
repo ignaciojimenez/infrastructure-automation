@@ -1,0 +1,28 @@
+# Builder Claude token probe — PER-235
+# Managed by Ansible (roles/services/workbench). Do not edit on the host.
+#
+# Asks Anthropic, once a day before the token check runs, whether it still
+# accepts the token the builder uses. As {{ builder_run_user }}, with the token from the
+# same root-only file the poller hands it over from: the account gets the
+# value in its environment, as for every attempt, and still cannot read the
+# file (check_builder_isolation.sh).
+
+[Unit]
+Description=Builder Claude token: does Anthropic still accept it (PER-235)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User={{ builder_run_user }}
+EnvironmentFile={{ builder_claude_env_file }}
+ExecStart={{ builder_token_probe_path }}
+# /var/lib/{{ builder_token_probe_state_dir | basename }}, owned by {{ builder_run_user }} and readable by the
+# check. It persists across runs and reboots; the line carries its own time.
+StateDirectory={{ builder_token_probe_state_dir | basename }}
+StateDirectoryMode=0755
+# A curl call needs none of the rest.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes

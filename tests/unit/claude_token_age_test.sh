@@ -1,12 +1,13 @@
 #!/bin/sh
-# The workbench pages 30 days before the builder's one-year Claude token ends
-# (PER-235).
+# The workbench pages when Anthropic rejects the builder's Claude token, and 30
+# days before its one year ends (PER-235).
 #
 #   tests/unit/claude_token_age_test.sh
 #
-# Renders the check with the role's real lifetime and warning, then runs it
-# against issue dates set relative to today. Dates come from python3, which the
-# renderer needs anyway, so the test reads the same on macOS and Debian.
+# Renders the check with the role's real lifetime, warning and probe age, then
+# runs it against probe lines and issue dates set relative to now. Dates come
+# from python3, which the renderer needs anyway, so the test reads the same on
+# macOS and Debian.
 
 set -u
 
@@ -27,19 +28,30 @@ var() { sed -n "s/^$1: *\"\{0,1\}\([^\"]*\)\"\{0,1\} *\$/\1/p" "$2"; }
 LIFETIME=$(var workbench_token_lifetime_days "$DEFAULTS")
 WARN=$(var workbench_token_warn_days "$DEFAULTS")
 RECORDED=$(var workbench_anthropic_token_issued "$GROUP_VARS")
-[ -n "$LIFETIME" ] && [ -n "$WARN" ] && [ -n "$RECORDED" ] || {
-    echo "could not read lifetime '$LIFETIME', warn '$WARN' or issued '$RECORDED'"; exit 1; }
+MAX_AGE_H=$(var builder_token_probe_max_age_hours "$DEFAULTS")
+[ -n "$LIFETIME" ] && [ -n "$WARN" ] && [ -n "$RECORDED" ] && [ -n "$MAX_AGE_H" ] || {
+    echo "could not read lifetime '$LIFETIME', warn '$WARN', issued '$RECORDED' or probe age '$MAX_AGE_H'"; exit 1; }
 
 python3 "$REPO_ROOT/tests/lib/render_j2.py" "$TPL" "$WORK/check.sh" \
     workbench_anthropic_token_issued="$RECORDED" \
-    workbench_token_lifetime_days="$LIFETIME" workbench_token_warn_days="$WARN" || exit 1
+    workbench_token_lifetime_days="$LIFETIME" workbench_token_warn_days="$WARN" \
+    builder_token_probe_state_dir=/nonexistent builder_token_probe_max_age_hours="$MAX_AGE_H" \
+    builder_claude_env_file=/etc/fleet-builder/claude.env || exit 1
+
+# The probe's line; every date case below runs with a fresh "ok".
+PROBE="$WORK/probe"
+probe_line() {  # <seconds ago> <result...>
+    _ago=$1; shift
+    printf '%s %s\n' "$(($(date +%s) - _ago))" "$*" > "$PROBE"
+}
+probe_line 600 ok
 
 ago() { python3 -c 'import datetime,sys; print(datetime.datetime.now(datetime.timezone.utc).date() - datetime.timedelta(int(sys.argv[1])))' "$1"; }
 run_check() {
     if [ "$#" -gt 0 ]; then
-        out=$(CLAUDE_TOKEN_ISSUED="$1" sh "$WORK/check.sh"); rc=$?
+        out=$(CLAUDE_TOKEN_PROBE="$PROBE" CLAUDE_TOKEN_ISSUED="$1" sh "$WORK/check.sh"); rc=$?
     else
-        out=$(sh "$WORK/check.sh"); rc=$?
+        out=$(CLAUDE_TOKEN_PROBE="$PROBE" sh "$WORK/check.sh"); rc=$?
     fi
 }
 expect() {  # <case> <rc> <text the output must contain>
@@ -49,6 +61,43 @@ expect() {  # <case> <rc> <text the output must contain>
         fail "$1: rc=$rc, output: $out"
     fi
 }
+
+printf '\n── Whether Anthropic accepts it comes first\n'
+FINE=$(ago 100)
+run_check "$FINE"
+expect "accepted 10 min ago, 265 days left: OK, says both" 0 "ends in 265 days; Anthropic accepted it 10 min ago"
+probe_line 600 rejected 401 authentication_error: OAuth token has expired.
+run_check "$FINE"
+expect "rejected with a year to go: pages" 1 "Anthropic rejected the builder's Claude token (HTTP 401 authentication_error: OAuth token has expired.)"
+expect "the rejection says how to rotate" 1 "Rotate the builder's Claude token"
+probe_line 600 rejected 403 permission_error: nope
+run_check "$FINE"
+expect "403 pages too" 1 "(HTTP 403 permission_error: nope)"
+probe_line 600 unreachable 000/curl28 000/curl28 000/curl28
+run_check "$FINE"
+expect "unreachable pages, as itself" 1 "could not reach api.anthropic.com to probe its token (000/curl28 000/curl28 000/curl28)"
+probe_line 600 missing
+run_check "$FINE"
+expect "no token pages" 1 "sets no CLAUDE_CODE_OAUTH_TOKEN"
+probe_line 600 maybe
+run_check "$FINE"
+expect "an unknown result pages, never passes" 1 "wrote 'maybe'"
+printf 'garbage line\n' > "$PROBE"
+run_check "$FINE"
+expect "an unreadable line pages" 1 "probe line is unreadable"
+: > "$PROBE"
+run_check "$FINE"
+expect "an empty file pages" 1 "probe line is unreadable"
+rm -f "$PROBE"
+run_check "$FINE"
+expect "no probe file: pages as never probed" 1 "has never been probed"
+probe_line $(((MAX_AGE_H + 1) * 3600)) ok
+run_check "$FINE"
+expect "an ok older than ${MAX_AGE_H} h pages as stale" 1 "last probed $((MAX_AGE_H + 1)) h ago"
+probe_line $(((MAX_AGE_H - 1) * 3600)) ok
+run_check "$FINE"
+expect "an ok $((MAX_AGE_H - 1)) h old still counts" 0 "ends in 265 days"
+probe_line 600 ok
 
 printf '\n── The issue'"'"'s forced test: 340 days old pages, 300 days old does not\n'
 run_check "$(ago 340)"

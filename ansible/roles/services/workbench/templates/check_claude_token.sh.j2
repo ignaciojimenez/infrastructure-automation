@@ -1,20 +1,27 @@
 #!/bin/sh
-# Pages before the builder's Claude token ends (PER-235).
+# Pages when the builder's Claude token stops working or nears its end (PER-235).
 #
 # Managed by Ansible (roles/services/workbench). Do not edit on the host.
 #
 # The unattended builder runs `claude -p` with a `claude setup-token`
-# credential, which the Claude Code docs give one year. Nothing about the token
-# says when it was made: the CLI prints it once and saves nothing, and
-# `claude auth status` reports an end date only for a stored login. So the
-# issue date is recorded next to the token in the inventory
-# (workbench_anthropic_token_issued), and this counts from it. When the token
-# lapses, every builder attempt fails, and that would look like a builder fault.
+# credential, which asks for one year. Nothing reports when it ends: the CLI
+# prints the date once at creation and saves nothing, `claude auth status`
+# reports an end date only for a stored login, and the API sends none (Claude
+# Code 2.1.332's own source, and a live call, 2026-12-13). So two halves:
 #
-# Exit 0 = more than WARN_DAYS left. Exit 1 = within WARN_DAYS, past the end,
-# or the date is unreadable; enhanced_monitoring_wrapper turns that into a
-# #home-alerts page. Rotation: docs/WORKBENCH.md, "Rotate the builder's Claude
-# token".
+#   * whether Anthropic accepts it today: the line fleet-builder-token-probe
+#     writes each morning, ten minutes before this runs. Catches a token
+#     revoked, replaced or ended early, which no date can.
+#   * how long it has left: the issue date recorded next to the token in the
+#     inventory (workbench_anthropic_token_issued), plus the lifetime.
+#
+# When the token lapses, every builder attempt fails, and that would look like
+# a builder fault.
+#
+# Exit 0 = accepted, and more than WARN_DAYS left. Exit 1 = rejected, not
+# probed, unreachable, within WARN_DAYS, past the end, or the date is
+# unreadable; enhanced_monitoring_wrapper turns that into a #home-alerts page.
+# Rotation: docs/WORKBENCH.md, "Rotate the builder's Claude token".
 
 set -u
 
@@ -22,6 +29,8 @@ set -u
 ISSUED="${CLAUDE_TOKEN_ISSUED-{{ workbench_anthropic_token_issued }}}"
 LIFETIME_DAYS={{ workbench_token_lifetime_days }}
 WARN_DAYS={{ workbench_token_warn_days }}
+PROBE="${CLAUDE_TOKEN_PROBE-{{ builder_token_probe_state_dir }}/probe}"
+PROBE_MAX_AGE=$(({{ builder_token_probe_max_age_hours }} * 3600))
 ROTATE="rotate it: docs/WORKBENCH.md, \"Rotate the builder's Claude token\""
 
 fail() {
@@ -29,6 +38,24 @@ fail() {
     exit 1
 }
 
+# ── Does Anthropic accept it today ────────────────────────────────────────
+[ -r "$PROBE" ] || fail "the builder's Claude token has never been probed: no $PROBE (systemctl status fleet-builder-token-probe.timer)"
+read -r P_AT P_RESULT P_DETAIL < "$PROBE" || P_AT=""
+case "$P_AT" in
+    ''|*[!0-9]*) fail "the builder's Claude token probe line is unreadable: $(head -c 200 "$PROBE")" ;;
+esac
+P_AGE=$(($(date +%s) - P_AT))
+[ "$P_AGE" -le "$PROBE_MAX_AGE" ] ||
+    fail "the builder's Claude token was last probed $((P_AGE / 3600)) h ago (systemctl status fleet-builder-token-probe.timer)"
+case "$P_RESULT" in
+    ok) ;;
+    rejected) fail "Anthropic rejected the builder's Claude token (HTTP ${P_DETAIL:-?}); every builder attempt fails until you $ROTATE" ;;
+    missing) fail "the builder has no Claude token: {{ builder_claude_env_file }} sets no CLAUDE_CODE_OAUTH_TOKEN; deploy the workbench role" ;;
+    unreachable) fail "the builder could not reach api.anthropic.com to probe its token (${P_DETAIL:-no detail}); builder attempts fail the same way" ;;
+    *) fail "the builder's Claude token probe wrote '$P_RESULT', which this check does not know" ;;
+esac
+
+# ── How long it has left ──────────────────────────────────────────────────
 # Days since 1970-01-01 for a civil date (Howard Hinnant's days_from_civil), in
 # shell arithmetic so it reads the same on Debian and on the laptop's BSD date.
 days_from_civil() {
@@ -63,5 +90,5 @@ fi
 if [ "$LEFT" -le "$WARN_DAYS" ]; then
     fail "the builder's Claude token (issued $ISSUED) ends in $LEFT day(s); $ROTATE"
 fi
-echo "OK: the builder's Claude token (issued $ISSUED) ends in $LEFT days"
+echo "OK: the builder's Claude token (issued $ISSUED) ends in $LEFT days; Anthropic accepted it $((P_AGE / 60)) min ago"
 exit 0

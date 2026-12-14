@@ -1,0 +1,14 @@
+# Builder Claude token probe, daily — PER-235
+# Managed by Ansible (roles/services/workbench). Do not edit on the host.
+
+[Unit]
+Description=Builder Claude token probe, daily before the token check (PER-235)
+
+[Timer]
+OnCalendar={{ builder_token_probe_oncalendar }}
+# A box that was off at that time probes when it comes back, so the check does
+# not page a stale line it could have refreshed.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

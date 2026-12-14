@@ -667,12 +667,14 @@
     mode: '0755'
   tags: [workbench, monitoring]
 
-# PER-235. It reads a date, not the token, so it runs as the infrastructure
-# user like every other check here.
+# PER-235. It reads a date and the probe's answer, never the token, so it runs
+# as the infrastructure user like every other check here. Present only while
+# the builder is deployed: the probe it reads is part of it.
 - name: Configure the builder Claude token check cron job
   become: true
   ansible.builtin.cron:
     name: "Builder Claude token end date"
+    state: "{{ 'present' if enable_fleet_builder | bool else 'absent' }}"
     hour: "{{ workbench_token_check_hour }}"
     minute: "{{ workbench_token_check_minute }}"
     job: >
