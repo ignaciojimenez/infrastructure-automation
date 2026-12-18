@@ -444,7 +444,12 @@ set — see `docs/BACKUP_AND_RECOVERY.md`.
     named from `ha_*_person_display`. Those values are vaulted — see TODO item 33 for why
     the entity IDs themselves were deliberately left alone
   - group.persons for home/away state
-  - Guest mode toggle disables automatic away
+  - Guest mode covers a guest staying while nobody is home (2026-12-18): it disables
+    automatic away, forces Tado HOME, keeps the sunset lights and silences the
+    balcony-door alert. The guest gets a non-admin, `local_only` HA user that
+    `scripts/services/homeassistant/guest_user.py` creates and removes. Access is
+    LAN-only: no mTLS client certificate is issued to a guest. HA has no per-entity
+    permissions, so the guest also sees every `person.*`, including location
   - 10-minute delay prevents false triggers
 
 - **Cloudflare Tunnel for remote access** - Secure external access without port forwarding
