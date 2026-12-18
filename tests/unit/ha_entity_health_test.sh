@@ -289,6 +289,7 @@ fi
 states "$WORK/s4p.json" \
     media_player.living_room_plex_plex_for_android_tv_beyondtv=unavailable \
     media_player.plex_plex_for_ios_iphone=unavailable \
+    media_player.plex_plexamp_iphone=unavailable \
     media_player.cobi_tv=unavailable \
     media_player.bathroom_2=unavailable \
     sensor.living_room_plex_plex_for_android_tv_beyondtv=unavailable \
@@ -296,6 +297,7 @@ states "$WORK/s4p.json" \
 state "$WORK/st4p.json" \
     media_player.living_room_plex_plex_for_android_tv_beyondtv:46800 \
     media_player.plex_plex_for_ios_iphone:46800 \
+    media_player.plex_plexamp_iphone:46800 \
     media_player.cobi_tv:46800 \
     media_player.bathroom_2:46800 \
     sensor.living_room_plex_plex_for_android_tv_beyondtv:46800 \
@@ -304,6 +306,7 @@ run "$WORK/st4p.json" check 1 200 "$WORK/s4p.json"
 expect_rc 3 "with the real allowlist, exactly the three non-client entities page"
 expect_no_out "❌ media_player.living_room_plex_plex_for_android_tv_beyondtv" "PER-202: the TV's Plex client no longer pages"
 expect_no_out "❌ media_player.plex_plex_for_ios_iphone" "a Plex client without an area prefix is excused too"
+expect_no_out "❌ media_player.plex_plexamp_iphone" "PER-248: a Plexamp client is excused like the other Plex clients"
 expect_no_out "❌ media_player.cobi_tv" "the TV itself stays excused"
 expect_out "❌ media_player.bathroom_2" "a non-Plex media_player still pages"
 expect_out "❌ sensor.living_room_plex_plex_for_android_tv_beyondtv" "the pattern is bound to media_player, not to the name"
