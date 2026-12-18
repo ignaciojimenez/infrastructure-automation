@@ -18,9 +18,15 @@
       entity_id: sun.sun
       attribute: elevation
       below: 1.5
-    - condition: state
-      entity_id: group.persons
-      state: home
+    # A guest staying while we are away counts as someone home
+    - condition: or
+      conditions:
+        - condition: state
+          entity_id: group.persons
+          state: home
+        - condition: state
+          entity_id: input_boolean.guest_mode
+          state: "on"
     - condition: state
       entity_id: light.all_lights
       state: "off"
@@ -128,6 +134,13 @@
     - service: automation.turn_off
       target:
         entity_id: automation.away_mode_everyone_left
+    # Guest mode is often switched on after Tado already went AWAY: force HOME
+    - service: shell_command.tado_set_home
+    - service: input_select.select_option
+      target:
+        entity_id: input_select.tado_mode
+      data:
+        option: "Home"
   mode: single
 
 - id: "guest_mode_disabled"
@@ -292,6 +305,10 @@
       state: "not_home"
       for:
         minutes: 5
+    # A guest is in: the door opening is them, not an intruder
+    - condition: state
+      entity_id: input_boolean.guest_mode
+      state: "off"
   action:
     - service: rest_command.slack_alert
       data:
