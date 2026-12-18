@@ -359,10 +359,23 @@ if not isinstance(entities, list):
     write_state(entity_since, None)
     finish(1)
 
+# ------------------------------------------------------------------
+# Zero entities — HA's API answers `200 []` for a few seconds after every
+# start, before any integration has loaded (PER-247). That is a restart, not a
+# fault, so it shares the unreachable branch's grace window and holds the
+# entity clocks the same way. An HA that stays empty past it still pages.
+# ------------------------------------------------------------------
 if not entities:
-    print("❌ HA /api/states returned zero entities — that is never correct")
-    write_state(entity_since, None)
-    finish(1)
+    since = api_down_since if api_down_since is not None else now
+    age = now - since
+    write_state(entity_since, since)
+    if age >= grace:
+        print("❌ HA /api/states returned zero entities for %d min — that is "
+              "never correct" % (age // 60))
+        finish(1)
+    print("⚠️  HA /api/states returned zero entities for %d min — inside the "
+          "%d min grace window" % (age // 60, grace // 60))
+    finish(0)
 
 device_error = load_devices()
 

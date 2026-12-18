@@ -543,10 +543,42 @@ rm -f "$WORK/st6.json"
 run "$WORK/st6.json" check 1 200 "$WORK/s6.json"
 expect_rc 1 "unparseable JSON is a failure, not an absence of faults"
 
+# Zero entities is what HA's API answers for a few seconds after every start,
+# before its integrations load (PER-247: the 2026-12-18 update paged on it).
+# It waits out the grace window like an unreachable API, holding the clocks.
 printf '[]' > "$WORK/s7.json"
-rm -f "$WORK/st7.json"
+state "$WORK/st7.json" binary_sensor.keeper:7200
 run "$WORK/st7.json" check 1 200 "$WORK/s7.json"
-expect_rc 1 "zero entities is a failure — HA always has entities"
+expect_rc 0 "zero entities just after an HA restart waits out the grace window"
+expect_out "⚠️  HA /api/states returned zero entities" "and warns rather than claiming health"
+expect_out "inside the 15 min grace window" "and says it is inside grace"
+expect_no_out "❌" "with no ❌ line for the wrapper to page on"
+
+if python3 -c "
+import json,sys,time
+d=json.load(open('$WORK/st7.json'))
+age=time.time()-d['entities']['binary_sensor.keeper']
+sys.exit(0 if age > 7000 and isinstance(d['api_down_since'], int) else 1)"; then
+    pass "an empty list holds the entity clocks and starts the grace clock"
+else
+    fail "an empty list reset the entity clocks or did not start the grace clock"
+fi
+
+# ...but an HA that is still empty an hour later is broken, and must page.
+api_down_state "$WORK/st7b.json" 3600
+run "$WORK/st7b.json" check 1 200 "$WORK/s7.json"
+expect_rc 1 "zero entities past the grace window pages — HA always has entities"
+expect_out "❌ HA /api/states returned zero entities" "and says the list was empty"
+
+if python3 -c "
+import json,sys,time
+d=json.load(open('$WORK/st7b.json'))
+age=time.time()-d['entities']['binary_sensor.keeper']
+sys.exit(0 if age > 7000 else 1)"; then
+    pass "entity ages survive a sustained empty list"
+else
+    fail "entity ages were reset by the empty list"
+fi
 
 printf '{"message":"Invalid access token"}' > "$WORK/s8.json"
 rm -f "$WORK/st8.json"
