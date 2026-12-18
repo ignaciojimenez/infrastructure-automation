@@ -387,6 +387,10 @@ ha_entity_health_allowlist:
   # Bounded on purpose: media_player only, and only "Plex for <platform>"
   # clients, with or without an area prefix. Not `*plex*`.
   - "media_player.*plex_plex_for_*"
+  # Plexamp clients (2026-12-18, PER-248) are the same class: "Plex (Plexamp -
+  # iPhone)" went `unavailable` when the app closed. Anchored on the
+  # integration's `plex_plexamp_` prefix, so not `*plexamp*`.
+  - "media_player.*plex_plexamp_*"
   # Same class, same holding status.
   - "schedule.mon_thu_away_schedule"
   - "binary_sensor.wyze_online"
